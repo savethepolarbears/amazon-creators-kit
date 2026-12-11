@@ -1,6 +1,7 @@
 # amazon-creators-kit
 
 [![CI](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/amazon-creators-kit)](https://www.npmjs.com/package/amazon-creators-kit)
 [![Release](https://img.shields.io/github/v/release/savethepolarbears/amazon-creators-kit?sort=semver)](https://github.com/savethepolarbears/amazon-creators-kit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node >=22.18](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](https://nodejs.org)
@@ -40,14 +41,19 @@ Both surfaces share a single local SQLite state file (`~/.cache/amazon-creators-
 
 ## Quickstart
 
-```bash
-git clone https://github.com/savethepolarbears/amazon-creators-kit.git
-cd amazon-creators-kit
-npm install
-cp .env.example .env && chmod 600 .env   # add your LwA credentials + AMAZON_SITES_JSON
-npm run build
-npm link                                 # installs global `amz` and `amz-mcp` binaries
+### Install from npm (recommended)
 
+```bash
+# Install global `amz` CLI and `amz-mcp` stdio MCP server
+npm install -g amazon-creators-kit
+
+# Or run the MCP server directly without global install
+npx -y amazon-creators-kit
+```
+
+Create a `.env` file (`chmod 600 .env`; see [`.env.example`](.env.example)) with your Creators API credentials and `AMAZON_SITES_JSON`, then verify:
+
+```bash
 # Verify configuration & live API connectivity
 amz sites --json
 amz doctor --site us-main
@@ -58,6 +64,20 @@ amz items B09B2SBHQK B09B8V1LZ3 --site us-main --json
 amz nodes 283155 --site us-main --json
 amz audit --scan ./content --site us-main    # exit 2 if dead/OOS ASINs found
 ```
+
+<details>
+<summary>Or install from source</summary>
+
+```bash
+git clone https://github.com/savethepolarbears/amazon-creators-kit.git
+cd amazon-creators-kit
+npm install
+cp .env.example .env && chmod 600 .env
+npm run build
+npm link
+```
+
+</details>
 
 > **Node 22 note:** Global `amz` / `amz-mcp` shims on Node 22 may print `ExperimentalWarning: SQLite is an experimental feature` to `stderr`. Set `export NODE_OPTIONS=--disable-warning=ExperimentalWarning` (or upgrade to Node 24+) to silence it.
 
@@ -118,12 +138,12 @@ Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and conf
 
 Step-by-step, copy-pasteable configs for **Claude Code**, **Codex CLI / ChatGPT desktop**, **OpenCode**, **Google Antigravity**, and **Claude Desktop** live in **[docs/PROVIDERS.md](docs/PROVIDERS.md)** with ready-to-copy snippets under [`examples/`](examples/).
 
-Quick example (Claude Code):
+Quick example (Claude Code via `npx`):
 
 ```bash
 claude mcp add -s user amazon-creators \
-  -e AMAZON_ENV_FILE=/ABSOLUTE/PATH/TO/amazon-creators-kit/.env \
-  -- node --disable-warning=ExperimentalWarning /ABSOLUTE/PATH/TO/amazon-creators-kit/dist/mcp.js
+  -e AMAZON_ENV_FILE=/ABSOLUTE/PATH/TO/.env \
+  -- npx -y amazon-creators-kit
 ```
 
 ---
@@ -166,23 +186,17 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Install amazon-creators-kit
-        run: |
-          git clone --depth 1 https://github.com/savethepolarbears/amazon-creators-kit.git /tmp/amz-kit
-          npm --prefix /tmp/amz-kit ci --no-audit --no-fund
-          npm --prefix /tmp/amz-kit run build
       - name: Audit Markdown & MDX affiliate links
         env:
           AMAZON_NA_CREDENTIAL_ID: ${{ secrets.AMAZON_NA_CREDENTIAL_ID }}
           AMAZON_NA_CREDENTIAL_SECRET: ${{ secrets.AMAZON_NA_CREDENTIAL_SECRET }}
           AMAZON_SITES_JSON: ${{ secrets.AMAZON_SITES_JSON }}
-        run: |
-          node --disable-warning=ExperimentalWarning /tmp/amz-kit/dist/cli.js \
-            audit --scan ./content --site us-main --json
+          NODE_OPTIONS: --disable-warning=ExperimentalWarning
+        run: npx -y -p amazon-creators-kit amz audit --scan ./content --site us-main --json
 ```
 
 `amz audit` exits `0` when all links are healthy and `2` when dead or out-of-stock ASINs are detected (pass `--no-fail` to report without failing the workflow).
@@ -207,6 +221,7 @@ Yes — Amazon permits caching product pricing and availability for up to 24 hou
 
 ## Discovery & Ecosystem Metadata
 
+- **npm package:** [`amazon-creators-kit`](https://www.npmjs.com/package/amazon-creators-kit) (`npx -y amazon-creators-kit` / `npm i -g amazon-creators-kit`)
 - **Official MCP Registry manifest:** [`server.json`](server.json) (`io.github.savethepolarbears/amazon-creators-kit`)
 - **Glama directory manifest:** [`glama.json`](glama.json)
 - **LLM & AI crawler index:** [`llms.txt`](llms.txt)
