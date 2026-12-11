@@ -1,0 +1,8 @@
+# Append to ~/.codex/config.toml (or a trusted project's .codex/config.toml).
+# Export AMAZON_ENV_FILE in the shell environment Codex inherits — env_vars
+# forwards it without putting secret paths/values in committed config.
+
+[mcp_servers.amazon-creators]
+command = "node"
+args = ["--disable-warning=ExperimentalWarning", "/ABSOLUTE/PATH/TO/amazon-creators-kit/dist/mcp.js"]
+env_vars = ["AMAZON_ENV_FILE"]

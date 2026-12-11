@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "amazon-creators": {
+        "type": "local",
+        "command": [
+          "node",
+          "--disable-warning=ExperimentalWarning",
+          "/ABSOLUTE/PATH/TO/amazon-creators-kit/dist/mcp.js"
+        ],
+        "environment": {
+          "AMAZON_ENV_FILE": "/ABSOLUTE/PATH/TO/amazon-creators-kit/.env"
+        }
+      }
+    }
+  }
+}

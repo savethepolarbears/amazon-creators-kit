@@ -1,0 +1,53 @@
+{
+  "name": "amazon-creators-kit",
+  "version": "1.0.0",
+  "description": "Unified TypeScript core for the Amazon Creators API with dual entrypoints: the `amz` CLI for cron/CI pipelines and the `amz-mcp` stdio MCP server for agentic AI hosts (Claude Code, Codex, OpenCode, Antigravity). Multi-site routing, shared SQLite token/rate-limit/cache state, 23-hour Associates-compliant cache.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "amz": "./dist/cli.js",
+    "amz-mcp": "./dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "amazon",
+    "creators-api",
+    "associates",
+    "affiliate",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "cli",
+    "claude-code",
+    "codex",
+    "opencode",
+    "antigravity"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node scripts/postbuild.mjs",
+    "test": "tsx --test tests/*.test.ts",
+    "cli": "node --disable-warning=ExperimentalWarning dist/cli.js",
+    "mcp": "node --disable-warning=ExperimentalWarning dist/mcp.js",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.16.0",
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.0"
+  }
+}

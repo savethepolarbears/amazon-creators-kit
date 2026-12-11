@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "amazon-creators": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "/ABSOLUTE/PATH/TO/amazon-creators-kit/dist/mcp.js"],
+      "env": {
+        "AMAZON_ENV_FILE": "/ABSOLUTE/PATH/TO/amazon-creators-kit/.env"
+      }
+    }
+  }
+}
