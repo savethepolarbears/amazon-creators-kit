@@ -2,8 +2,8 @@
 
 All four hosts speak MCP over stdio: they spawn `node dist/mcp.js` as a subprocess and exchange JSON-RPC on stdin/stdout. Two rules apply everywhere:
 
-1. **stdout is the protocol channel.** The server never logs to stdout; pass `--disable-warning=ExperimentalWarning` so Node 22's `node:sqlite` banner stays off stderr noise (stderr is safe either way, but quiet logs help debugging).
-2. **Secrets stay in `.env`, not in host config.** Point `AMAZON_ENV_FILE` at a `0600` `.env` (in this repo after `cp .env.example .env`, or anywhere else). Host configs below reference that path and contain no credentials. The only config-shaped secret is `AMAZON_SITES_JSON` (aliases, marketplaces, partner tags are not credentials, but keep them in `.env` too for tidiness).
+1. **stdout is the protocol channel.** The server never logs to stdout; pass `--disable-warning=ExperimentalWarning` (or set `NODE_OPTIONS=--disable-warning=ExperimentalWarning` when invoking global `amz`/`amz-mcp` shims on Node 22) so `node:sqlite` banners stay off stderr noise. Node 24+ runs cleanly without warnings.
+2. **Secrets stay in `.env`, not in host config.** Point `AMAZON_ENV_FILE` at a `0600` `.env` (in this repo after `cp .env.example .env`, or anywhere else). Host configs below reference that path and contain no credentials. Optionally set `AMAZON_AUDIT_ROOT` to restrict which directory `amazon_audit_asins` may scan (defaults to `process.cwd()`).
 
 Replace `/ABSOLUTE/PATH/TO/amazon-creators-kit` with your clone's absolute path everywhere.
 

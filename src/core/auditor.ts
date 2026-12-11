@@ -1,8 +1,8 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
-import type { ResolvedTargetSite } from "./config.js";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { extname, isAbsolute, relative, resolve } from "node:path";
+import { normalizeMarketplace, type ResolvedTargetSite } from "./config.js";
 import type { AmazonCreatorsClient, NormalizedCatalogItem } from "./creators-client.js";
-import { ASIN_REGEX } from "./creators-client.js";
+import { ASIN_REGEX } from "./schemas.js";
 
 const SCANNABLE_EXTENSIONS = new Set([
   ".md",
@@ -27,17 +27,46 @@ const IGNORED_DIRS = new Set([
   "coverage",
 ]);
 
-const EXTRACTION_PATTERNS: ReadonlyArray<RegExp> = [
-  /amazon\.[a-z.]{2,6}\/(?:[^\s"'<>]+\/)?(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/ASIN)\/([A-Z0-9]{10})\b/gi,
-  /\b(?:data-asin|asin)\s*[:=]\s*["']([A-Z0-9]{10})["']/gi,
-];
+export const MAX_SCANNABLE_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB
+export const MAX_SCANNED_FILES = 10_000;
+
+// Matches Amazon product URLs across all international domains and captures:
+//   [1] domain (e.g. www.amazon.de or amazon.com)
+//   [2] 10-char ASIN
+//   [3] optional query string (without leading '?')
+const AMAZON_URL_PATTERN =
+  /\b((?:www\.)?amazon\.[a-z.]{2,6})\/(?:[^\s"'<>?#]+\/)?(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/ASIN)\/([A-Z0-9]{10})(?:[/?#]([^\s"'<>)\]]*))?/gi;
+
+// Matches HTML/JSX/JSON/PHP attributes including camelCase React/Gutenberg props like productAsin="B0..."
+const ATTRIBUTE_ASIN_PATTERN =
+  /(?:\bdata-asin|\basin|\b[a-z][a-z0-9_]*Asin)\s*[:=]\s*["']([A-Z0-9]{10})["']/gi;
+
+// Strict pre-uppercase bare token shapes for explicit --asin-file lists:
+// Standard Amazon ASINs start with uppercase 'B' and include at least one digit,
+// or 10-character ISBN-10 (9 digits + digit or X).
+const STRICT_BARE_ASIN_PATTERN = /^(?:B[0-9A-Z]{9}|\d{9}[\dX])$/;
 
 export interface AsinOccurrence {
   file: string;
   line: number;
+  urlMarketplace?: string | null;
+  urlPartnerTag?: string | null;
 }
 
 export type AsinHealthStatus = "HEALTHY" | "OUT_OF_STOCK" | "DEAD_OR_INACCESSIBLE";
+
+export type AuditWarningCode =
+  | "WRONG_MARKETPLACE"
+  | "MISSING_TAG"
+  | "TAG_MISMATCH"
+  | "NON_BUY_BOX_ONLY";
+
+export interface AuditWarning {
+  code: AuditWarningCode;
+  message: string;
+  file?: string;
+  line?: number;
+}
 
 export interface AuditedAsinEntry {
   asin: string;
@@ -46,8 +75,11 @@ export interface AuditedAsinEntry {
   title: string | null;
   displayPrice: string | null;
   availabilityType: string | null;
+  isBuyBoxWinner: boolean | null;
   detailPageURL: string | null;
+  warnings: AuditWarning[];
   occurrences: AsinOccurrence[];
+  totalOccurrences: number;
 }
 
 export interface AuditReport {
@@ -58,76 +90,292 @@ export interface AuditReport {
   healthyCount: number;
   outOfStockCount: number;
   deadCount: number;
+  warningCount: number;
+  omittedHealthyCount: number;
+  skippedLargeFiles: number;
+  skippedSymlinks: number;
   cacheHits: number;
   apiBatchesExecuted: number;
   hasIssues: boolean;
   entries: AuditedAsinEntry[];
 }
 
-function collectFilesRecursively(targetPath: string, bucket: string[]): void {
-  const abs = resolve(targetPath);
-  const st = statSync(abs);
+export interface ExtractAsinsOptions {
+  /** Optional root directory jail. Any path resolving outside rootDir throws an error. */
+  rootDir?: string;
+  /** Maximum individual file size in bytes (defaults to 5 MiB). */
+  maxFileBytes?: number;
+  /** Maximum number of files to scan (defaults to 10,000). */
+  maxFiles?: number;
+}
 
-  if (st.isFile()) {
+export interface ExtractAsinsStats {
+  occurrences: Map<string, AsinOccurrence[]>;
+  skippedLargeFiles: number;
+  skippedSymlinks: number;
+}
+
+function isWithinDir(parentDir: string, childPath: string): boolean {
+  const rel = relative(parentDir, childPath);
+  return !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function resolveWithinRoot(
+  candidatePath: string,
+  logicalRoot: string,
+  realRoot: string
+): string {
+  const resolvedCandidate = isAbsolute(candidatePath)
+    ? resolve(candidatePath)
+    : resolve(logicalRoot, candidatePath);
+
+  if (!existsSync(resolvedCandidate)) {
+    if (!isWithinDir(logicalRoot, resolvedCandidate) && !isWithinDir(realRoot, resolvedCandidate)) {
+      throw new Error(
+        `Path '${candidatePath}' escapes allowed audit root '${realRoot}'. Set AMAZON_AUDIT_ROOT to allow scanning another directory.`
+      );
+    }
+    return resolvedCandidate;
+  }
+
+  const lst = lstatSync(resolvedCandidate);
+  if (lst.isSymbolicLink()) {
+    // Still verify the link entry itself resides inside the root before skipping
+    if (!isWithinDir(logicalRoot, resolvedCandidate) && !isWithinDir(realRoot, resolvedCandidate)) {
+      throw new Error(
+        `Path '${candidatePath}' escapes allowed audit root '${realRoot}'. Set AMAZON_AUDIT_ROOT to allow scanning another directory.`
+      );
+    }
+    return resolvedCandidate;
+  }
+
+  const realCandidate = realpathSync(resolvedCandidate);
+  if (!isWithinDir(realRoot, realCandidate)) {
+    throw new Error(
+      `Path '${candidatePath}' escapes allowed audit root '${realRoot}'. Set AMAZON_AUDIT_ROOT to allow scanning another directory.`
+    );
+  }
+  return realCandidate;
+}
+
+function collectFilesRecursively(
+  targetPath: string,
+  bucket: string[],
+  state: {
+    logicalRoot: string | null;
+    realRoot: string | null;
+    maxFileBytes: number;
+    maxFiles: number;
+    skippedLargeFiles: number;
+    skippedSymlinks: number;
+  }
+): void {
+  if (bucket.length >= state.maxFiles) return;
+
+  const abs =
+    state.logicalRoot && state.realRoot
+      ? resolveWithinRoot(targetPath, state.logicalRoot, state.realRoot)
+      : resolve(targetPath);
+
+  const lst = lstatSync(abs);
+  if (lst.isSymbolicLink()) {
+    state.skippedSymlinks++;
+    return;
+  }
+
+  if (lst.isFile()) {
+    if (lst.size > state.maxFileBytes) {
+      state.skippedLargeFiles++;
+      return;
+    }
     bucket.push(abs);
     return;
   }
 
-  if (!st.isDirectory()) return;
+  if (!lst.isDirectory()) return;
 
   for (const entry of readdirSync(abs, { withFileTypes: true })) {
+    if (bucket.length >= state.maxFiles) break;
     if (IGNORED_DIRS.has(entry.name)) continue;
+    if (entry.isSymbolicLink()) {
+      state.skippedSymlinks++;
+      continue;
+    }
     const childPath = resolve(abs, entry.name);
     if (entry.isDirectory()) {
-      collectFilesRecursively(childPath, bucket);
+      collectFilesRecursively(childPath, bucket, state);
     } else if (entry.isFile() && SCANNABLE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+      const childStat = lstatSync(childPath);
+      if (childStat.size > state.maxFileBytes) {
+        state.skippedLargeFiles++;
+        continue;
+      }
       bucket.push(childPath);
     }
   }
 }
 
-export function extractAsinsFromPaths(paths: ReadonlyArray<string>): Map<string, AsinOccurrence[]> {
+function extractTagFromUrlSuffix(suffix?: string): string | null {
+  if (!suffix) return null;
+  const qIndex = suffix.indexOf("?");
+  // Suffix starts right after the ASIN's trailing delimiter ('/', '?', or '#')
+  let queryStr = "";
+  if (qIndex >= 0) {
+    queryStr = suffix.slice(qIndex + 1);
+  } else if (suffix.includes("=")) {
+    queryStr = suffix;
+  } else {
+    return null;
+  }
+  const hashIdx = queryStr.indexOf("#");
+  if (hashIdx >= 0) queryStr = queryStr.slice(0, hashIdx);
+  queryStr = queryStr.replace(/[.,;!?]+$/, "");
+  const params = new URLSearchParams(queryStr);
+  const tag = params.get("tag")?.trim();
+  return tag || null;
+}
+
+function recordOccurrence(
+  occurrences: Map<string, AsinOccurrence[]>,
+  rawAsin: string,
+  occ: AsinOccurrence
+): void {
+  const asin = rawAsin.toUpperCase();
+  if (!ASIN_REGEX.test(asin)) return;
+  const list = occurrences.get(asin) ?? [];
+  const alreadyExists = list.some(
+    (o) =>
+      o.file === occ.file &&
+      o.line === occ.line &&
+      o.urlMarketplace === occ.urlMarketplace &&
+      o.urlPartnerTag === occ.urlPartnerTag
+  );
+  if (!alreadyExists) {
+    list.push(occ);
+  }
+  occurrences.set(asin, list);
+}
+
+/**
+ * Scans files and directories for Amazon product URLs and ASIN attributes.
+ * Never treats bare prose words in `.txt` files as ASINs (use `extractAsinsFromListFiles`
+ * for explicit plain-text ASIN lists).
+ */
+export function extractAsinsFromPathsWithStats(
+  paths: ReadonlyArray<string>,
+  options?: ExtractAsinsOptions
+): ExtractAsinsStats {
+  const logicalRoot = options?.rootDir ? resolve(options.rootDir) : null;
+  const realRoot = logicalRoot ? realpathSync(logicalRoot) : null;
+  const state = {
+    logicalRoot,
+    realRoot,
+    maxFileBytes: options?.maxFileBytes ?? MAX_SCANNABLE_FILE_BYTES,
+    maxFiles: options?.maxFiles ?? MAX_SCANNED_FILES,
+    skippedLargeFiles: 0,
+    skippedSymlinks: 0,
+  };
+
   const files: string[] = [];
   for (const p of paths) {
-    collectFilesRecursively(p, files);
+    collectFilesRecursively(p, files, state);
   }
 
   const occurrences = new Map<string, AsinOccurrence[]>();
 
-  const recordHit = (rawAsin: string, file: string, line: number) => {
-    const asin = rawAsin.toUpperCase();
-    if (!ASIN_REGEX.test(asin)) return;
-    const list = occurrences.get(asin) ?? [];
-    if (!list.some((o) => o.file === file && o.line === line)) {
-      list.push({ file, line });
-    }
-    occurrences.set(asin, list);
-  };
-
   for (const file of files) {
     const content = readFileSync(file, "utf8");
     const lines = content.split(/\r?\n/);
-    const isPlainList = extname(file).toLowerCase() === ".txt";
 
     for (let idx = 0; idx < lines.length; idx++) {
       const lineText = lines[idx] ?? "";
       const lineNo = idx + 1;
 
-      for (const regex of EXTRACTION_PATTERNS) {
-        regex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = regex.exec(lineText)) !== null) {
-          if (match[1]) recordHit(match[1], file, lineNo);
-        }
+      AMAZON_URL_PATTERN.lastIndex = 0;
+      let urlMatch: RegExpExecArray | null;
+      while ((urlMatch = AMAZON_URL_PATTERN.exec(lineText)) !== null) {
+        const domain = urlMatch[1];
+        const asin = urlMatch[2];
+        const suffix = urlMatch[3];
+        if (!asin) continue;
+        recordOccurrence(occurrences, asin, {
+          file,
+          line: lineNo,
+          urlMarketplace: domain ? normalizeMarketplace(domain) : null,
+          urlPartnerTag: extractTagFromUrlSuffix(suffix),
+        });
       }
 
-      if (isPlainList) {
-        for (const token of lineText.split(/[\s,;]+/)) {
-          const clean = token.trim().toUpperCase();
-          if (ASIN_REGEX.test(clean)) {
-            recordHit(clean, file, lineNo);
-          }
+      ATTRIBUTE_ASIN_PATTERN.lastIndex = 0;
+      let attrMatch: RegExpExecArray | null;
+      while ((attrMatch = ATTRIBUTE_ASIN_PATTERN.exec(lineText)) !== null) {
+        if (attrMatch[1]) {
+          recordOccurrence(occurrences, attrMatch[1], {
+            file,
+            line: lineNo,
+          });
         }
+      }
+    }
+  }
+
+  return {
+    occurrences,
+    skippedLargeFiles: state.skippedLargeFiles,
+    skippedSymlinks: state.skippedSymlinks,
+  };
+}
+
+/**
+ * Convenience wrapper returning only the ASIN -> occurrences map.
+ */
+export function extractAsinsFromPaths(
+  paths: ReadonlyArray<string>,
+  options?: ExtractAsinsOptions
+): Map<string, AsinOccurrence[]> {
+  return extractAsinsFromPathsWithStats(paths, options).occurrences;
+}
+
+/**
+ * Parses explicit plain-text ASIN list files (`--asin-file`).
+ * Requires strict pre-uppercase ASIN (`B...` with at least one digit) or ISBN-10 shapes,
+ * ignoring `#` comment lines and prose tokens.
+ */
+export function extractAsinsFromListFiles(
+  filePaths: ReadonlyArray<string>,
+  options?: ExtractAsinsOptions
+): Map<string, AsinOccurrence[]> {
+  const logicalRoot = options?.rootDir ? resolve(options.rootDir) : null;
+  const realRoot = logicalRoot ? realpathSync(logicalRoot) : null;
+  const maxFileBytes = options?.maxFileBytes ?? MAX_SCANNABLE_FILE_BYTES;
+  const occurrences = new Map<string, AsinOccurrence[]>();
+
+  for (const p of filePaths) {
+    const abs =
+      logicalRoot && realRoot
+        ? resolveWithinRoot(p, logicalRoot, realRoot)
+        : resolve(p);
+    const lst = lstatSync(abs);
+    if (lst.isSymbolicLink()) {
+      throw new Error(`Refusing to read symlinked ASIN list file '${p}'.`);
+    }
+    if (!lst.isFile()) {
+      throw new Error(`ASIN list path '${p}' is not a regular file.`);
+    }
+    if (lst.size > maxFileBytes) {
+      throw new Error(`ASIN list file '${p}' exceeds maximum allowed size (${maxFileBytes} bytes).`);
+    }
+
+    const lines = readFileSync(abs, "utf8").split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx++) {
+      const lineText = (lines[idx] ?? "").replace(/#.*$/, "");
+      const lineNo = idx + 1;
+      for (const rawToken of lineText.split(/[\s,;]+/)) {
+        const token = rawToken.trim();
+        if (!token) continue;
+        if (!STRICT_BARE_ASIN_PATTERN.test(token)) continue;
+        if (token.startsWith("B") && !/\d/.test(token)) continue;
+        recordOccurrence(occurrences, token, { file: abs, line: lineNo });
       }
     }
   }
@@ -140,12 +388,38 @@ export async function runAsinAudit(params: {
   target: ResolvedTargetSite;
   explicitAsins?: ReadonlyArray<string>;
   scanPaths?: ReadonlyArray<string>;
+  asinFiles?: ReadonlyArray<string>;
+  rootDir?: string;
   allowPreorder?: boolean;
+  includeHealthy?: boolean;
+  maxOccurrencesPerAsin?: number;
   refresh?: boolean;
 }): Promise<AuditReport> {
-  const occurrenceMap = params.scanPaths?.length
-    ? extractAsinsFromPaths(params.scanPaths)
-    : new Map<string, AsinOccurrence[]>();
+  const extractOpts: ExtractAsinsOptions | undefined = params.rootDir
+    ? { rootDir: params.rootDir }
+    : undefined;
+
+  let skippedLargeFiles = 0;
+  let skippedSymlinks = 0;
+  const occurrenceMap = new Map<string, AsinOccurrence[]>();
+
+  if (params.scanPaths?.length) {
+    const scanRes = extractAsinsFromPathsWithStats(params.scanPaths, extractOpts);
+    skippedLargeFiles = scanRes.skippedLargeFiles;
+    skippedSymlinks = scanRes.skippedSymlinks;
+    for (const [asin, list] of scanRes.occurrences.entries()) {
+      occurrenceMap.set(asin, [...list]);
+    }
+  }
+
+  if (params.asinFiles?.length) {
+    const listFileMap = extractAsinsFromListFiles(params.asinFiles, extractOpts);
+    for (const [asin, list] of listFileMap.entries()) {
+      for (const occ of list) {
+        recordOccurrence(occurrenceMap, asin, occ);
+      }
+    }
+  }
 
   for (const raw of params.explicitAsins ?? []) {
     const clean = raw.trim().toUpperCase();
@@ -165,6 +439,10 @@ export async function runAsinAudit(params: {
       healthyCount: 0,
       outOfStockCount: 0,
       deadCount: 0,
+      warningCount: 0,
+      omittedHealthyCount: 0,
+      skippedLargeFiles,
+      skippedSymlinks,
       cacheHits: 0,
       apiBatchesExecuted: 0,
       hasIssues: false,
@@ -190,17 +468,53 @@ export async function runAsinAudit(params: {
     }
   }
 
+  const includeHealthy = params.includeHealthy ?? true;
+  const maxOccurrences = params.maxOccurrencesPerAsin ?? 100;
+
   let healthyCount = 0;
   let outOfStockCount = 0;
   let deadCount = 0;
+  let warningCount = 0;
+  let omittedHealthyCount = 0;
   const entries: AuditedAsinEntry[] = [];
 
   for (const asin of allAsins) {
     const item = itemByAsin.get(asin);
-    const occurrences = occurrenceMap.get(asin) ?? [];
+    const allOccurrences = occurrenceMap.get(asin) ?? [];
+    const trimmedOccurrences = allOccurrences.slice(0, maxOccurrences);
+    const warnings: AuditWarning[] = [];
+
+    for (const occ of allOccurrences) {
+      if (occ.urlMarketplace && occ.urlMarketplace !== params.target.marketplace) {
+        warnings.push({
+          code: "WRONG_MARKETPLACE",
+          message: `Link points to ${occ.urlMarketplace} instead of target marketplace ${params.target.marketplace}`,
+          file: occ.file,
+          line: occ.line,
+        });
+      }
+      if (occ.urlMarketplace) {
+        if (!occ.urlPartnerTag) {
+          warnings.push({
+            code: "MISSING_TAG",
+            message: `Amazon link is missing ?tag=${params.target.partnerTag}`,
+            file: occ.file,
+            line: occ.line,
+          });
+        } else if (occ.urlPartnerTag !== params.target.partnerTag) {
+          warnings.push({
+            code: "TAG_MISMATCH",
+            message: `Link uses tag '${occ.urlPartnerTag}' instead of target partnerTag '${params.target.partnerTag}'`,
+            file: occ.file,
+            line: occ.line,
+          });
+        }
+      }
+    }
 
     if (!item) {
       deadCount++;
+      warningCount += warnings.length;
       entries.push({
         asin,
         status: "DEAD_OR_INACCESSIBLE",
@@ -208,8 +522,11 @@ export async function runAsinAudit(params: {
         title: null,
         displayPrice: null,
         availabilityType: null,
+        isBuyBoxWinner: null,
         detailPageURL: null,
-        occurrences,
+        warnings,
+        occurrences: trimmedOccurrences,
+        totalOccurrences: allOccurrences.length,
       });
       continue;
     }
@@ -219,19 +536,34 @@ export async function runAsinAudit(params: {
     const hasPrice = item.price?.displayAmount !== null && item.price !== null;
 
     if ((item.availability.inStock || isPreorderOk) && hasPrice) {
+      if (!item.isBuyBoxWinner) {
+        warnings.push({
+          code: "NON_BUY_BOX_ONLY",
+          message: "No Featured Offer (Buy Box) winner; only third-party non-featured offers returned",
+        });
+      }
       healthyCount++;
-      entries.push({
-        asin,
-        status: "HEALTHY",
-        reason: availType ?? "IN_STOCK",
-        title: item.title,
-        displayPrice: item.price?.displayAmount ?? null,
-        availabilityType: availType,
-        detailPageURL: item.detailPageURL,
-        occurrences,
-      });
+      warningCount += warnings.length;
+      if (includeHealthy || warnings.length > 0) {
+        entries.push({
+          asin,
+          status: "HEALTHY",
+          reason: availType ?? "IN_STOCK",
+          title: item.title,
+          displayPrice: item.price?.displayAmount ?? null,
+          availabilityType: availType,
+          isBuyBoxWinner: item.isBuyBoxWinner,
+          detailPageURL: item.detailPageURL,
+          warnings,
+          occurrences: trimmedOccurrences,
+          totalOccurrences: allOccurrences.length,
+        });
+      } else {
+        omittedHealthyCount++;
+      }
     } else {
       outOfStockCount++;
+      warningCount += warnings.length;
       entries.push({
         asin,
         status: "OUT_OF_STOCK",
@@ -241,8 +573,11 @@ export async function runAsinAudit(params: {
         title: item.title,
         displayPrice: item.price?.displayAmount ?? null,
         availabilityType: availType,
+        isBuyBoxWinner: item.isBuyBoxWinner,
         detailPageURL: item.detailPageURL,
-        occurrences,
+        warnings,
+        occurrences: trimmedOccurrences,
+        totalOccurrences: allOccurrences.length,
       });
     }
   }
@@ -263,6 +598,10 @@ export async function runAsinAudit(params: {
     healthyCount,
     outOfStockCount,
     deadCount,
+    warningCount,
+    omittedHealthyCount,
+    skippedLargeFiles,
+    skippedSymlinks,
     cacheHits: batchResult.cacheHits,
     apiBatchesExecuted: batchResult.apiBatchesExecuted,
     hasIssues: deadCount > 0 || outOfStockCount > 0,

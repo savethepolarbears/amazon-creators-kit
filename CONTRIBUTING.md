@@ -3,7 +3,7 @@
 ## Setup
 
 ```bash
-git clone <remote> amazon-creators-kit
+git clone https://github.com/savethepolarbears/amazon-creators-kit.git
 cd amazon-creators-kit
 npm install
 cp .env.example .env && chmod 600 .env   # optional — tests mock the API

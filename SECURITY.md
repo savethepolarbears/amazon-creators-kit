@@ -1,12 +1,12 @@
-# Security policy
+# Security Policy
 
-## Reporting a vulnerability
+## Reporting a Vulnerability
 
-Please report suspected vulnerabilities privately to the maintainers (GitHub Security Advisory on the repository once published) rather than opening a public issue. Include reproduction steps and impact. Maintainers aim to acknowledge within a few business days.
+Please report suspected vulnerabilities privately using [GitHub Security Advisories](https://github.com/savethepolarbears/amazon-creators-kit/security/advisories/new) rather than opening a public issue. Include reproduction steps and impact. Maintainers aim to acknowledge within a few business days.
 
-## Threat model (brief)
+## Threat Model & Safeguards
 
-- **Credentials live only in `.env`** (git-ignored, recommended mode `0600`) and in `~/.cache/amazon-creators-kit/state.sqlite` (directory `0700`, database `0600`). The SQLite store persists LwA access tokens (1-hour bearer tokens) alongside cached catalog payloads — treat both files as secrets and never commit, back up to shared locations, or paste into issues/logs.
-- **The MCP server is a local stdio subprocess.** It binds no network ports and makes outbound calls only to Login with Amazon token endpoints and `https://creatorsapi.amazon`. stdout carries protocol frames; secrets are never written to stdout/stderr by design — if you add logging, log to stderr and redact tokens.
-- **Multi-tenancy boundary:** anyone who can invoke `amz`/`amz-mcp` or read the state DB can spend your Associates API quota. Run the kit only under accounts you trust; per-host MCP configs should point `AMAZON_ENV_FILE` at a per-user `0600` file.
-- **Audit scanning** reads local content files (`--scan`); it never writes to them. The MCP `amazon_audit_asins` tool accepts arbitrary local paths by design — restrict it via your host's permission rules (e.g., Codex `default_tools_approval_mode`, OpenCode permissions, Antigravity `mcp(server/tool)` policies) if untrusted prompts could reach it.
+- **Secret & token storage (`0600` including WAL sidecars):** Credentials live only in `.env` (git-ignored, recommended mode `0600`). The shared SQLite state database (`~/.cache/amazon-creators-kit/state.sqlite`, parent directory `0700`) caches 1-hour Login with Amazon (LwA) bearer tokens alongside 23-hour catalog payloads. `CreatorsSqliteStore` enforces mode `0600` on `state.sqlite`, `state.sqlite-wal`, and `state.sqlite-shm` **after** `PRAGMA journal_mode = WAL` initialization and after every token write. Treat both `.env` and `state.sqlite*` as secrets and never commit or store them in shared directories.
+- **Local stdio MCP subprocess:** `amz-mcp` binds no network ports and makes outbound HTTPS calls only to official LwA OAuth token endpoints (`api.amazon.com`, `api.amazon.co.uk`, `api.amazon.co.jp`) and `https://creatorsapi.amazon/catalog/v1/*`. `stdout` carries JSON-RPC protocol frames exclusively; secrets are never logged to `stdout` or `stderr`.
+- **Workspace jail & DoS guards on `amazon_audit_asins`:** Because `amazon_audit_asins` carries `readOnlyHint: true`, MCP mode restricts `scanPaths` and `asinFiles` to `AMAZON_AUDIT_ROOT` (defaulting to `process.cwd()`), rejects any path traversal outside that root, skips symbolic links (`lstat` + `isSymbolicLink()` — preventing symlink escapes and infinite symlink loops), skips files larger than `5 MiB`, caps traversal at `10,000` files, and omits clean `HEALTHY` entries by default to protect agent context windows.
+- **Multi-tenancy boundary:** Anyone who can invoke `amz` / `amz-mcp` or read the state DB can spend your Associates API quota. Run the kit only under trusted OS accounts and point `AMAZON_ENV_FILE` at a per-user `0600` `.env` file.

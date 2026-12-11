@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as z from "zod/v4";
+import { type CreatorsRegion, RegionSchema } from "./schemas.js";
+
+export type { CreatorsRegion };
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const ENV_PATH = process.env.AMAZON_ENV_FILE ?? resolve(PROJECT_ROOT, ".env");
@@ -11,7 +14,6 @@ if (existsSync(ENV_PATH)) {
   process.loadEnvFile(ENV_PATH);
 }
 
-export type CreatorsRegion = "NA" | "EU" | "FE";
 export type CredentialVersion = "3.1" | "3.2" | "3.3";
 
 export interface RegionAuthSpec {
@@ -74,12 +76,24 @@ export const MARKETPLACE_TO_REGION: Record<string, CreatorsRegion> = {
   "www.amazon.sg": "FE",
 };
 
-const RegionSchema = z.enum(["NA", "EU", "FE"]);
+/**
+ * Normalizes Amazon marketplace input such as "WWW.AMAZON.DE", "amazon.de",
+ * or "https://amazon.co.uk/" to canonical "www.amazon.<tld>" form.
+ */
+export function normalizeMarketplace(raw: string): string {
+  let clean = raw.trim().toLowerCase();
+  clean = clean.replace(/^https?:\/\//, "").split(/[/?#]/)[0] ?? "";
+  if (clean.startsWith("amazon.")) {
+    clean = `www.${clean}`;
+  }
+  return clean;
+}
 
 const SiteEntrySchema = z.object({
   marketplace: z
     .string()
     .trim()
+    .transform((m) => normalizeMarketplace(m))
     .refine((m) => m in MARKETPLACE_TO_REGION, "Unsupported Amazon marketplace domain"),
   partnerTag: z.string().trim().min(3, "Partner tag is required"),
   credentialRegion: RegionSchema.optional(),
@@ -106,6 +120,11 @@ export function resolveStateDbPath(): string {
   const explicit = process.env.AMAZON_STATE_DB_PATH?.trim();
   if (explicit) return resolve(explicit);
   return resolve(homedir(), ".cache", "amazon-creators-kit", "state.sqlite");
+}
+
+export function resolveAuditRootDir(): string {
+  const explicit = process.env.AMAZON_AUDIT_ROOT?.trim();
+  return explicit ? resolve(explicit) : process.cwd();
 }
 
 export function loadConfiguredSites(): Map<string, SiteConfig> {
@@ -139,12 +158,13 @@ export function loadConfiguredSites(): Map<string, SiteConfig> {
   }
 
   // Fallback single-site environment variables if provided
-  const singleMarketplace = process.env.AMAZON_MARKETPLACE?.trim();
+  const rawSingleMarketplace = process.env.AMAZON_MARKETPLACE?.trim();
   const singleTag = process.env.AMAZON_PARTNER_TAG?.trim();
-  if (singleMarketplace && singleTag && !sites.has("default")) {
+  if (rawSingleMarketplace && singleTag && !sites.has("default")) {
+    const singleMarketplace = normalizeMarketplace(rawSingleMarketplace);
     const region = MARKETPLACE_TO_REGION[singleMarketplace];
     if (!region) {
-      throw new Error(`Unsupported AMAZON_MARKETPLACE '${singleMarketplace}'.`);
+      throw new Error(`Unsupported AMAZON_MARKETPLACE '${rawSingleMarketplace}'.`);
     }
     sites.set("default", {
       alias: "default",
@@ -192,20 +212,26 @@ export function resolveTargetSite(options: {
   region?: CreatorsRegion;
 }): ResolvedTargetSite {
   const configured = loadConfiguredSites();
+  const overrideMarketplace = options.marketplace?.trim()
+    ? normalizeMarketplace(options.marketplace)
+    : undefined;
+  const overridePartnerTag = options.partnerTag?.trim() || undefined;
+
+  if (overrideMarketplace && !(overrideMarketplace in MARKETPLACE_TO_REGION)) {
+    throw new Error(`Unsupported Amazon marketplace '${options.marketplace}'.`);
+  }
 
   let baseSite: SiteConfig | undefined;
 
-  if (options.marketplace && options.partnerTag) {
-    const cleanMarketplace = options.marketplace.trim().toLowerCase();
-    const region =
-      options.region ?? MARKETPLACE_TO_REGION[cleanMarketplace];
+  if (overrideMarketplace && overridePartnerTag) {
+    const region = options.region ?? MARKETPLACE_TO_REGION[overrideMarketplace];
     if (!region) {
-      throw new Error(`Unsupported Amazon marketplace '${cleanMarketplace}'.`);
+      throw new Error(`Unsupported Amazon marketplace '${overrideMarketplace}'.`);
     }
     baseSite = {
-      alias: options.site?.trim() ?? "custom",
-      marketplace: cleanMarketplace,
-      partnerTag: options.partnerTag.trim(),
+      alias: options.site?.trim() || "custom",
+      marketplace: overrideMarketplace,
+      partnerTag: overridePartnerTag,
       region,
     };
   } else {
@@ -215,19 +241,36 @@ export function resolveTargetSite(options: {
       (configured.size === 1 ? Array.from(configured.keys())[0] : undefined);
 
     if (!targetAlias) {
+      if (overrideMarketplace || overridePartnerTag) {
+        const missing = overrideMarketplace ? "--partner-tag (partnerTag)" : "--marketplace (marketplace)";
+        throw new Error(
+          `Partial override requires a base --site / AMAZON_DEFAULT_SITE or both marketplace and partnerTag (missing ${missing}).`
+        );
+      }
       throw new Error(
         "No target site specified. Pass --site (or site parameter), set AMAZON_DEFAULT_SITE, or pass both marketplace and partnerTag."
       );
     }
 
-    baseSite = configured.get(targetAlias);
-    if (!baseSite) {
+    const foundSite = configured.get(targetAlias);
+    if (!foundSite) {
       const known = Array.from(configured.keys()).join(", ") || "none";
       throw new Error(`Unknown site alias '${targetAlias}'. Configured sites: ${known}.`);
     }
-    if (options.region) {
-      baseSite = { ...baseSite, region: options.region };
-    }
+
+    const effectiveMarketplace = overrideMarketplace ?? foundSite.marketplace;
+    const effectivePartnerTag = overridePartnerTag ?? foundSite.partnerTag;
+    const effectiveRegion =
+      options.region ??
+      (overrideMarketplace ? MARKETPLACE_TO_REGION[overrideMarketplace] : undefined) ??
+      foundSite.region;
+
+    baseSite = {
+      alias: foundSite.alias,
+      marketplace: effectiveMarketplace,
+      partnerTag: effectivePartnerTag,
+      region: effectiveRegion,
+    };
   }
 
   const authSpec = REGION_AUTH_SPECS[baseSite.region];

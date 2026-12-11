@@ -1,91 +1,122 @@
 # amazon-creators-kit
 
-Unified TypeScript core for the **Amazon Creators API** with two entrypoints over one shared implementation:
+[![CI](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node >=22.18](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](https://nodejs.org)
+[![MCP SDK v2](https://img.shields.io/badge/MCP%20SDK-v2-purple.svg)](https://modelcontextprotocol.io)
 
-- **`amz` CLI** — deterministic flags, JSON output, and exit codes for cron jobs, CI pipelines, and agent harnesses.
-- **`amz-mcp`** — a thin stdio MCP server for interactive agents (Claude Code, Codex, OpenCode, Antigravity, Claude Desktop).
+Unified TypeScript core for the **Amazon Creators API v1** (the official replacement for PA-API 5.0) with two surfaces over one shared implementation:
 
-Both surfaces share a single local SQLite state file (`~/.cache/amazon-creators-kit/state.sqlite`, `0600`) that holds LwA OAuth tokens, a cross-process rate-limit bucket, and a 23-hour product cache.
+- **`amz` CLI** — deterministic Zod-validated flags, `--json` output, and semantic exit codes for cron jobs, CI pipelines, and agent harnesses.
+- **`amz-mcp`** — a thin stdio **Model Context Protocol (MCP)** server for AI coding agents and assistants (**Claude Code**, **OpenAI Codex**, **OpenCode**, **Google Antigravity**, and **Claude Desktop**).
 
-> Why not just use [`@houtini/amazon-creators-mcp`](https://github.com/houtini-ai/amazon-creators-mcp)? It is an excellent single-site MCP server for bloggers chatting in Claude Desktop and renders paste-ready HTML cards. It does not provide a CLI, multi-site routing in one process, cross-process token/rate-limit sharing, or a persistent cache. This kit implements those for multi-site, multi-locale programmatic use, and uses Houtini's documented LwA v3.x field handling as a reference. See [docs/REPORT-ANALYSIS.md](docs/REPORT-ANALYSIS.md) for a claim-by-claim verification against official Amazon documentation.
+Both surfaces share a single local SQLite state file (`~/.cache/amazon-creators-kit/state.sqlite`, hardened `0600` across `.sqlite`, `-wal`, and `-shm`) storing Login with Amazon (LwA) v3.x OAuth tokens, a cross-process rate-limit bucket, and a 23-hour Associates-compliant product cache.
+
+> **Why not just use [`@houtini/amazon-creators-mcp`](https://github.com/houtini-ai/amazon-creators-mcp)?** Houtini's server is a great single-site MCP server for bloggers chatting in Claude Desktop. It does not provide a CLI, multi-site routing in one process, cross-process token/rate-limit sharing, a persistent cache, or automated dead/out-of-stock/untagged link auditing. `amazon-creators-kit` implements those for multi-site, multi-locale publishing workflows. See [docs/REPORT-ANALYSIS.md](docs/REPORT-ANALYSIS.md) for a claim-by-claim verification against official Amazon Creators API v1 documentation.
+
+---
 
 ## Features
 
-- **Regional LwA v3.x OAuth** — NA `3.1` (`api.amazon.com/auth/o2/token`), EU `3.2` (`api.amazon.co.uk/auth/o2/token`), FE `3.3` (`api.amazon.co.jp/auth/o2/token`), scope `creatorsapi::default`, 3,600-second bearer tokens cached in SQLite with a 5-minute early-refresh buffer and one automatic retry on HTTP 401.
-- **Multi-site routing** — `AMAZON_SITES_JSON` maps aliases (`us-main`, `de-main`, …) to `{ marketplace, partnerTag, credentialRegion? }`. One process serves every configured storefront; callers pass `--site` (CLI) or `site` (MCP).
-- **Auto-batching** — `getItems` chunks uncached ASINs into groups of 10 per API call (one transaction per batch).
-- **23-hour Associates cache** — prices, availability, and image URLs expire after 23 hours (inside Amazon's 24-hour storage limit). Every normalized item carries `priceTimestampLabel` ("Amazon price as of … UTC") and the Associates disclaimer.
-- **Dead/OOS audit** — `amz audit --scan ./content` extracts Amazon links from Markdown/MDX/HTML/JSON/PHP/TXT and reports healthy files with `file:line` coordinates; exits `2` when broken ASINs are found.
-- **All four catalog operations** — `SearchItems`, `GetItems`, `GetVariations`, `GetBrowseNodes`, with `offersV2` price/availability normalization, string-safe ASIN handling (ISBNs), and untouched attributed `detailPageURL`s (`rel="nofollow sponsored noopener"`).
+- **Regional LwA v3.x OAuth** — NA `3.1` (`api.amazon.com/auth/o2/token`), EU `3.2` (`api.amazon.co.uk/auth/o2/token`), FE `3.3` (`api.amazon.co.jp/auth/o2/token`), scope `creatorsapi::default`. 1-hour bearer tokens are cached in SQLite keyed by `(region, client_id_hash)` with a 5-minute early-refresh buffer and automatic 401 refresh.
+- **Multi-site routing & partial overrides** — `AMAZON_SITES_JSON` maps aliases (`us-main`, `de-main`, `uk-main`, …) to `{ marketplace, partnerTag, credentialRegion? }`. One process serves every storefront; callers pass `--site` (CLI) or `site` (MCP), with optional `--marketplace`, `--partner-tag`, or `--region` overrides.
+- **Credential-scoped cross-process rate limiting** — Paced across concurrent CLI and MCP processes using SQLite `BEGIN IMMEDIATE` slot reservation keyed by `(client_id_hash, marketplace)` so multiple partner tags sharing one Associates account never multiply TPS and trigger HTTP 429s.
+- **Resilient Creators API v1 client** — Handles `ResourceNotFoundException` / `NoResults` gracefully (empty result sets instead of crashes), honors `Retry-After` headers and `retryAfterSeconds` on HTTP 429, and retries transient `5xx` / timeout failures with bounded jittered backoff.
+- **23-hour Associates-compliant cache** — Prices, availability, deals, and image URLs expire after 23 hours (inside Amazon's 24-hour storage limit), isolated by item `condition`, and purged automatically on startup or on demand via `amz cache:purge`.
+- **All four Creators API v1 catalog operations** — `SearchItems`, `GetItems` (auto-batched 10 ASINs/call), `GetVariations`, and `GetBrowseNodes` (auto-batched 10 IDs/call with `browseNodes.ancestor` recursive ladder unwinding and `browseNodes.children`), plus `offersV2` pricing, `dealDetails`, ISBN-safe string ASINs, and untouched `detailPageURL`s (`rel="nofollow sponsored noopener"`).
+- **Affiliate link & stock auditor** — `amz audit --scan ./content` scans Markdown, MDX, HTML, JSON, JSX/TSX, PHP, and TXT files for Amazon URLs and ASIN attributes (`data-asin`, `asin`, `productAsin`, …), flags `DEAD_OR_INACCESSIBLE`, `OUT_OF_STOCK`, `WRONG_MARKETPLACE`, `MISSING_TAG`, `TAG_MISMATCH`, and `NON_BUY_BOX_ONLY` with `file:line` coordinates, and exits `2` when broken/OOS ASINs are found. Explicit plain-text ASIN lists use `--asin-file`.
+- **Security-first MCP server** — `amazon_audit_asins` enforces a workspace path jail (`AMAZON_AUDIT_ROOT` / `cwd`), skips symlinks and files >5 MiB, and omits clean healthy items by default to keep agent context windows lean.
+
+---
 
 ## Requirements
 
-- Node.js `>=22.18.0` (uses built-in `node:sqlite` and `process.loadEnvFile`; no native dependencies).
-- An approved Amazon Associates account with Creators API access for each marketplace you call. Amazon gates API access on qualifying sales (historically ≥10 shipped sales in the trailing 30 days) — check Associates Central → Tools → Creators API. Credentials are issued per region (v3.1 NA / v3.2 EU / v3.3 FE) by the primary account owner.
+- **Node.js `>=22.18.0`** (uses built-in `node:sqlite` and `process.loadEnvFile`; zero native C++ build dependencies).
+- An approved **Amazon Associates** account with **Creators API** access for each marketplace you call (check Associates Central → Tools → Creators API).
+
+---
 
 ## Quickstart
 
 ```bash
-git clone <your-fork-or-remote> amazon-creators-kit
+git clone https://github.com/savethepolarbears/amazon-creators-kit.git
 cd amazon-creators-kit
 npm install
-cp .env.example .env && chmod 600 .env   # fill in your LwA credentials + sites
+cp .env.example .env && chmod 600 .env   # add your LwA credentials + AMAZON_SITES_JSON
 npm run build
-npm link          # installs `amz` and `amz-mcp` globally
+npm link                                 # installs global `amz` and `amz-mcp` binaries
 
+# Verify configuration & live API connectivity
 amz sites --json
-amz search "packing cubes" --site us-main --max 10 2>/dev/null || amz search "packing cubes" --site us-main
+amz doctor --site us-main
+
+# Search, lookup, browse categories, and audit content
+amz search "packing cubes" --site us-main --count 10
 amz items B09B2SBHQK B09B8V1LZ3 --site us-main --json
+amz nodes 283155 --site us-main --json
 amz audit --scan ./content --site us-main    # exit 2 if dead/OOS ASINs found
 ```
 
-### CLI reference
+> **Node 22 note:** Global `amz` / `amz-mcp` shims on Node 22 may print `ExperimentalWarning: SQLite is an experimental feature` to `stderr`. Set `export NODE_OPTIONS=--disable-warning=ExperimentalWarning` (or upgrade to Node 24+) to silence it.
+
+---
+
+## CLI Reference (`amz`)
 
 | Command | Description |
-|---|---|
-| `amz sites [--json]` | List configured site aliases, marketplaces, partner tags, LwA regions |
-| `amz search <keywords> [--site][--index][--count][--page][--sort][--min-price][--max-price][--refresh][--json]` | `SearchItems` (max 10/page) |
-| `amz items <ASIN...> [--site][--refresh][--json]` | `GetItems`, auto-chunked 10/call, cache-first |
-| `amz variations <ASIN> [--site][--count][--page][--refresh][--json]` | `GetVariations` |
-| `amz nodes <browseNodeId...> [--site][--refresh][--json]` | `GetBrowseNodes` |
-| `amz audit [--scan path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]` | Dead/OOS report; exit `2` on issues unless `--no-fail` |
+| --- | --- |
+| `amz sites [--json]` | List configured site aliases, marketplaces, partner tags, and LwA regions |
+| `amz doctor [--site][--region][--json]` | Mint a live LwA OAuth token and run a minimal 1-item `SearchItems` eligibility probe |
+| `amz search <keywords> [--site][--index][--count][--page][--sort][--min-price][--max-price][--condition][--refresh][--json]` | `SearchItems` (1–10 items/page, `minPrice <= maxPrice` validated) |
+| `amz items <ASIN...> [--site][--condition][--refresh][--json]` | `GetItems`, auto-chunked 10/call, condition-isolated 23h cache |
+| `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]` | `GetVariations` with price spread & child ASINs |
+| `amz nodes <browseNodeId...> [--site][--refresh][--json]` | `GetBrowseNodes`, auto-chunked 10/call, recursive `ancestor` ladder + `children` |
+| `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]` | Dead/OOS + wrong-marketplace/tag-mismatch audit; exits `2` on issues unless `--no-fail` |
+| `amz cache:purge [--expired-only][--json]` | Purge `api_cache` rows without clearing LwA OAuth tokens or rate-limit state |
 | `amz mcp` | Start the stdio MCP server |
 
-Global flags: `--site/-s`, `--marketplace`, `--partner-tag`, `--refresh/-r`, `--json/-j`, `--help/-h`.
-Exit codes: `0` ok, `1` error, `2` audit findings.
+**Global flags:** `--site/-s`, `--marketplace`, `--partner-tag`, `--region`, `--refresh/-r`, `--json/-j`, `--version/-v`, `--help/-h`.
 
-### MCP tools
+**Exit codes:** `0` ok | `1` error or invalid arguments | `2` audit found dead or out-of-stock ASINs (unless `--no-fail`).
+
+---
+
+## MCP Tools (`amz-mcp`)
 
 | Tool | Description |
-|---|---|
-| `amazon_list_sites` | Configured aliases → marketplace / tag / LwA region |
-| `amazon_search_items` | Search the catalog |
-| `amazon_get_items` | ASIN lookup, 1–100 ASINs auto-batched |
-| `amazon_get_variations` | Child ASINs + price spread |
-| `amazon_get_browse_nodes` | Category metadata + ancestor chains |
-| `amazon_audit_asins` | Explicit ASINs and/or scanned files → health report |
+| --- | --- |
+| `amazon_list_sites` | Configured site aliases → marketplace, partner tag, and LwA credential region |
+| `amazon_search_items` | Search the catalog (`SearchItems`) with `offersV2` prices and `dealDetails` |
+| `amazon_get_items` | Auto-batched ASIN lookup (1–100 ASINs, 10 per API call) |
+| `amazon_get_variations` | Child ASIN variations, dimensions, and price spread |
+| `amazon_get_browse_nodes` | Category metadata, recursive ancestor chains, and direct child nodes (1–100 IDs, auto-chunked) |
+| `amazon_audit_asins` | Audit explicit ASINs, `--asin-file` lists, and/or workspace files (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; `includeHealthy: false` by default) |
 
-All tools are read-only (`readOnlyHint: true`). Every tool accepts the same site routing fields: `site` **or** `marketplace` + `partnerTag`.
+All six tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true`. Every catalog tool accepts `site`, `marketplace`, `partnerTag`, and `region`.
+
+---
 
 ## Configuration
 
-Copy `.env.example` to `.env` (keep permissions `600`; `.env` is git-ignored) and populate:
+Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and configure:
 
-- `AMAZON_LWA_NA_CLIENT_ID/SECRET`, `AMAZON_LWA_EU_CLIENT_ID/SECRET`, `AMAZON_LWA_FE_CLIENT_ID/SECRET` — per-region LwA credentials (only the regions you hold).
-- `AMAZON_TPS_NA|EU|FE` — transactions-per-second ceiling per region pool (default `1`, max `10`).
-- `AMAZON_SITES_JSON` — alias → `{ marketplace, partnerTag, credentialRegion? }`.
-- `AMAZON_DEFAULT_SITE` — default alias when none is passed.
-- `AMAZON_STATE_DB_PATH` — optional override for the SQLite state file.
+- `AMAZON_LWA_NA_CLIENT_ID` / `AMAZON_LWA_NA_CLIENT_SECRET` (NA v3.1), `AMAZON_LWA_EU_*` (EU v3.2), `AMAZON_LWA_FE_*` (FE v3.3) — only populate the regions where you hold credentials.
+- `AMAZON_TPS_NA|EU|FE` — transactions-per-second ceiling per region credential pool (default `1`, max `10`).
+- `AMAZON_SITES_JSON` — JSON map of `alias -> { marketplace, partnerTag, credentialRegion? }`. Bare (`amazon.de`) and uppercase (`WWW.AMAZON.COM`) domains are automatically normalized.
+- `AMAZON_DEFAULT_SITE` — default alias when `--site` / `site` is omitted.
+- `AMAZON_STATE_DB_PATH` — optional override for the shared SQLite state file.
+- `AMAZON_AUDIT_ROOT` — optional directory root restricting MCP `amazon_audit_asins` file scanning (defaults to `process.cwd()`).
+- `AMAZON_ENV_FILE` / `AMAZON_SITES_FILE` — optional file paths for loading `.env` or sites JSON from outside the repository.
 
-**Credential-region semantics (important):** per Amazon's official docs, the token endpoint table only determines *where your token is minted* — credentials work globally across marketplaces. You still need a valid Partner Tag for the target marketplace and Creators API access approved for that region. `credentialRegion` in a site entry defaults to the marketplace's region (`www.amazon.de` → EU) and can be overridden when your issued credentials come from another region.
+**Credential-region semantics:** Per Amazon's official docs, the regional LwA endpoint only selects *where your OAuth token is minted* — credentials work globally across marketplaces as long as you hold a valid Partner Tag and approved Creators API access for the target region.
 
-`AMAZON_ENV_FILE` can point the process at a `.env` outside the repo (used by the host configs in [docs/PROVIDERS.md](docs/PROVIDERS.md)); `AMAZON_SITES_FILE` can point at a JSON file instead of `AMAZON_SITES_JSON`.
+---
 
-## Registering with your agent host
+## Registering with Your Agent Host
 
-Step-by-step, copy-pasteable configs for **Claude Code**, **Codex CLI / ChatGPT desktop**, **OpenCode**, **Antigravity**, and Claude Desktop are in **[docs/PROVIDERS.md](docs/PROVIDERS.md)** (with matching snippets under `examples/`).
+Step-by-step, copy-pasteable configs for **Claude Code**, **Codex CLI / ChatGPT desktop**, **OpenCode**, **Google Antigravity**, and **Claude Desktop** live in **[docs/PROVIDERS.md](docs/PROVIDERS.md)** with ready-to-copy snippets under [`examples/`](examples/).
 
-Short version (Claude Code):
+Quick example (Claude Code):
 
 ```bash
 claude mcp add -s user amazon-creators \
@@ -93,25 +124,32 @@ claude mcp add -s user amazon-creators \
   -- node --disable-warning=ExperimentalWarning /ABSOLUTE/PATH/TO/amazon-creators-kit/dist/mcp.js
 ```
 
-## Associates compliance notes
+---
 
-- Prices/availability/image URLs are cached for **23 hours maximum** — purge with `--refresh` for live checks. ASINs themselves may be stored indefinitely; product *data* may not.
-- Always render the price timestamp: every item object includes `priceTimestampLabel` and `associatesDisclaimer`.
-- Do not self-host or re-upload Amazon product images; link the returned `imageUrl` / `detailPageURL` as-is.
-- Links carry `rel="nofollow sponsored noopener"` (`linkRel` field) and Amazon's attributed `detailPageURL` verbatim.
+## Associates Operating Agreement Compliance
+
+- **23-hour maximum cache TTL** — product prices, availability, deals, and image URLs expire after 23 hours and are physically purged on store startup or via `amz cache:purge`.
+- **Mandatory price timestamps & disclaimers** — every normalized item includes `priceTimestampLabel` (`"Amazon price as of DD Mon YYYY, HH:MM UTC"`) and `associatesDisclaimer`.
+- **Untouched attributed URLs & image links** — never self-host Amazon images; render `imageUrl` and `detailPageURL` verbatim with `rel="nofollow sponsored noopener"` (`linkRel`).
+
+---
 
 ## Development
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # node:test via tsx — mocked fetch, no credentials needed
-npm run build       # tsc + chmod +x on dist/cli.js, dist/mcp.js
+npm test            # node:test via tsx (mocked fetch — no credentials needed)
+npm run build       # tsc + chmod +x on dist/cli.js and dist/mcp.js
 ```
 
-Architecture: `src/core/` (config, sqlite-store, creators-client, auditor) is the shared library; `src/cli.ts` and `src/mcp-server.ts` are thin surfaces over it. See [docs/REPORT-ANALYSIS.md](docs/REPORT-ANALYSIS.md) for design rationale and corrections to the original blueprint.
+Architecture: `src/core/` (`schemas.ts`, `config.ts`, `sqlite-store.ts`, `creators-client.ts`, `auditor.ts`) is the shared library; `src/cli.ts` and `src/mcp-server.ts` are thin surfaces over it.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
+
+---
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Not affiliated with Amazon. Amazon, Associates, and related marks belong to Amazon.com, Inc. or its affiliates.
+MIT — see [LICENSE](LICENSE). Not affiliated with Amazon. Amazon, Amazon Associates, and related marks belong to Amazon.com, Inc. or its affiliates.
 
-Acknowledgements: the LwA v3.x compliance-field handling follows the conventions documented by the Houtini team's MIT-licensed [`@houtini/amazon-creators-mcp`](https://github.com/houtini-ai/amazon-creators-mcp); used here strictly as a behavioral reference. This package ships no code from that project.
+Acknowledgements: the LwA v3.x compliance-field handling references conventions documented by the MIT-licensed [`@houtini/amazon-creators-mcp`](https://github.com/houtini-ai/amazon-creators-mcp) project; this repository ships no code from that project.

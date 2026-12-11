@@ -1,10 +1,17 @@
 {
   "name": "amazon-creators-kit",
-  "version": "1.0.0",
-  "description": "Unified TypeScript core for the Amazon Creators API with dual entrypoints: the `amz` CLI for cron/CI pipelines and the `amz-mcp` stdio MCP server for agentic AI hosts (Claude Code, Codex, OpenCode, Antigravity). Multi-site routing, shared SQLite token/rate-limit/cache state, 23-hour Associates-compliant cache.",
-  "private": true,
+  "version": "1.1.0",
+  "description": "Production-ready TypeScript CLI (`amz`) and stdio MCP server (`amz-mcp`) for the Amazon Creators API v1 (PA-API 5.0 replacement) with multi-site routing, shared SQLite OAuth/rate-limit/23h cache, and affiliate ASIN auditing.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/savethepolarbears/amazon-creators-kit.git"
+  },
+  "homepage": "https://github.com/savethepolarbears/amazon-creators-kit#readme",
+  "bugs": {
+    "url": "https://github.com/savethepolarbears/amazon-creators-kit/issues"
+  },
   "engines": {
     "node": ">=22.18.0"
   },
@@ -17,18 +24,28 @@
     "examples",
     "docs",
     "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [
     "amazon",
+    "amazon-creators-api",
     "creators-api",
-    "associates",
+    "pa-api",
+    "pa-api-replacement",
+    "amazon-associates",
     "affiliate",
+    "affiliate-marketing",
+    "asin-checker",
     "mcp",
     "mcp-server",
     "model-context-protocol",
     "cli",
+    "typescript",
+    "sqlite",
     "claude-code",
+    "claude-desktop",
     "codex",
     "opencode",
     "antigravity"
