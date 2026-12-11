@@ -100,7 +100,7 @@ All six tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idemp
 
 Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and configure:
 
-- `AMAZON_LWA_NA_CLIENT_ID` / `AMAZON_LWA_NA_CLIENT_SECRET` (NA v3.1), `AMAZON_LWA_EU_*` (EU v3.2), `AMAZON_LWA_FE_*` (FE v3.3) — only populate the regions where you hold credentials.
+- `AMAZON_NA_CREDENTIAL_ID` / `AMAZON_NA_CREDENTIAL_SECRET` (NA v3.1), `AMAZON_EU_CREDENTIAL_*` (EU v3.2), `AMAZON_FE_CREDENTIAL_*` (FE v3.3) — match the **Credential ID** and **Credential Secret** shown in Associates Central → Tools → Creators API (the **Application** / **Application ID** fields are UI metadata only and are not needed by the API). Legacy `AMAZON_LWA_<REGION>_CLIENT_ID/SECRET` and generic `AMAZON_CREDENTIAL_ID/SECRET` names are also accepted as aliases.
 - `AMAZON_TPS_NA|EU|FE` — transactions-per-second ceiling per region credential pool (default `1`, max `10`).
 - `AMAZON_SITES_JSON` — JSON map of `alias -> { marketplace, partnerTag, credentialRegion? }`. Bare (`amazon.de`) and uppercase (`WWW.AMAZON.COM`) domains are automatically normalized.
 - `AMAZON_DEFAULT_SITE` — default alias when `--site` / `site` is omitted.

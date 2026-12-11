@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-11
+
+### Fixed
+
+- **Live `GetVariations` contract fix (`src/core/creators-client.ts`)**: Removed invalid `"variationAttributes"` from `DEFAULT_VARIATION_RESOURCES` (Amazon returns `variationAttributes` on variation items by default and rejects it as an HTTP 400 enum error if passed in `resources`), and parsed live `variationsResult.variationSummary.variationDimensions` object arrays (`{ name, displayName, values }`) into `variationDimensions` and `variationDimensionDetails`.
+
+### Added
+
+- **Associates Central UI credential env aliases (`src/core/config.ts`, `.env.example`, `README.md`)**: Added `AMAZON_<REGION>_CREDENTIAL_ID` / `AMAZON_<REGION>_CREDENTIAL_SECRET` aliases matching Amazon's Associates Central UI labels (**Credential ID** and **Credential Secret**) while preserving full backward compatibility with `AMAZON_LWA_<REGION>_CLIENT_ID/SECRET` and `AMAZON_CREDENTIAL_ID/SECRET`, and explicitly documented that **Application** / **Application ID** are UI metadata only and not used by the API.
+
 ## [1.1.0] - 2026-12-11
 
 ### Fixed

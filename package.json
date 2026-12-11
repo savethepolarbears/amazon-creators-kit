@@ -1,6 +1,6 @@
 {
   "name": "amazon-creators-kit",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Production-ready TypeScript CLI (`amz`) and stdio MCP server (`amz-mcp`) for the Amazon Creators API v1 (PA-API 5.0 replacement) with multi-site routing, shared SQLite OAuth/rate-limit/23h cache, and affiliate ASIN auditing.",
   "type": "module",
   "license": "MIT",

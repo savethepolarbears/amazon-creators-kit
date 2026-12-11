@@ -28,9 +28,10 @@ export const DEFAULT_ITEM_RESOURCES = [
   "parentASIN",
 ] as const;
 
+// Note: Amazon returns `variationAttributes` on variation items by default;
+// it is not a valid enum member in the Creators API `resources` array.
 export const DEFAULT_VARIATION_RESOURCES = [
   ...DEFAULT_ITEM_RESOURCES,
-  "variationAttributes",
   "variationSummary.price.lowestPrice",
   "variationSummary.price.highestPrice",
   "variationSummary.variationDimension",
@@ -119,6 +120,12 @@ export interface SearchItemsResult {
   items: NormalizedCatalogItem[];
 }
 
+export interface VariationDimensionDetail {
+  name: string;
+  displayName: string;
+  values: string[];
+}
+
 export interface GetVariationsResult {
   site: string;
   marketplace: string;
@@ -127,6 +134,7 @@ export interface GetVariationsResult {
   variationCount: number;
   pageCount: number;
   variationDimensions: string[];
+  variationDimensionDetails: VariationDimensionDetail[];
   lowestPriceDisplay: string | null;
   highestPriceDisplay: string | null;
   fromCache: boolean;
@@ -1023,6 +1031,12 @@ export class AmazonCreatorsClient {
 
     const queryKey = this.queryCacheKey("getVariations", params.target, body);
 
+    interface RawVariationDimensionObj {
+      name?: string;
+      displayName?: string;
+      values?: string[];
+    }
+
     interface RawVariationsEnvelope {
       variationsResult?: {
         items?: RawCatalogItem[];
@@ -1030,6 +1044,7 @@ export class AmazonCreatorsClient {
           variationCount?: number;
           pageCount?: number;
           variationDimension?: string[];
+          variationDimensions?: Array<string | RawVariationDimensionObj>;
           price?: {
             lowestPrice?: { money?: RawMoney; displayAmount?: string };
             highestPrice?: { money?: RawMoney; displayAmount?: string };
@@ -1038,11 +1053,37 @@ export class AmazonCreatorsClient {
       };
     }
 
+    const extractDimensions = (
+      summary?: NonNullable<RawVariationsEnvelope["variationsResult"]>["variationSummary"]
+    ): { names: string[]; details: VariationDimensionDetail[] } => {
+      const details: VariationDimensionDetail[] = [];
+      const names: string[] = [];
+      const rawDims = summary?.variationDimensions ?? summary?.variationDimension ?? [];
+      for (const entry of rawDims) {
+        if (typeof entry === "string") {
+          if (entry.trim()) names.push(entry.trim());
+        } else if (entry && typeof entry === "object") {
+          const displayName = entry.displayName ?? entry.name ?? "";
+          const name = entry.name ?? entry.displayName ?? "";
+          if (displayName) names.push(displayName);
+          if (name || displayName) {
+            details.push({
+              name,
+              displayName: displayName || name,
+              values: Array.isArray(entry.values) ? entry.values.map(String) : [],
+            });
+          }
+        }
+      }
+      return { names, details };
+    };
+
     if (!params.refresh) {
       const cached = this.store.getCached<RawVariationsEnvelope>(queryKey);
       if (cached) {
         const vr = cached.payload.variationsResult;
         const summary = vr?.variationSummary;
+        const dims = extractDimensions(summary);
         return {
           site: params.target.alias,
           marketplace: params.target.marketplace,
@@ -1050,7 +1091,8 @@ export class AmazonCreatorsClient {
           asin: cleanAsin,
           variationCount: summary?.variationCount ?? vr?.items?.length ?? 0,
           pageCount: summary?.pageCount ?? 0,
-          variationDimensions: summary?.variationDimension ?? [],
+          variationDimensions: dims.names,
+          variationDimensionDetails: dims.details,
           lowestPriceDisplay:
             summary?.price?.lowestPrice?.money?.displayAmount ??
             summary?.price?.lowestPrice?.displayAmount ??
@@ -1079,7 +1121,7 @@ export class AmazonCreatorsClient {
         response = {
           variationsResult: {
             items: [],
-            variationSummary: { variationCount: 0, pageCount: 0, variationDimension: [] },
+            variationSummary: { variationCount: 0, pageCount: 0, variationDimensions: [] },
           },
         };
       } else {
@@ -1101,6 +1143,7 @@ export class AmazonCreatorsClient {
     const vr = response.variationsResult;
     const summary = vr?.variationSummary;
     const rawItems = vr?.items ?? [];
+    const dims = extractDimensions(summary);
 
     return {
       site: params.target.alias,
@@ -1109,7 +1152,8 @@ export class AmazonCreatorsClient {
       asin: cleanAsin,
       variationCount: summary?.variationCount ?? rawItems.length,
       pageCount: summary?.pageCount ?? (rawItems.length > 0 ? 1 : 0),
-      variationDimensions: summary?.variationDimension ?? [],
+      variationDimensions: dims.names,
+      variationDimensionDetails: dims.details,
       lowestPriceDisplay:
         summary?.price?.lowestPrice?.money?.displayAmount ??
         summary?.price?.lowestPrice?.displayAmount ??

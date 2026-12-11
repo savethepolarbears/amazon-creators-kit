@@ -33,7 +33,7 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
   const server = new McpServer(
     {
       name: "amazon-creators-kit",
-      version: "1.1.0",
+      version: "1.1.1",
     },
     {
       instructions: SERVER_INSTRUCTIONS,

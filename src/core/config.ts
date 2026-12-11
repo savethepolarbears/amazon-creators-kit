@@ -182,20 +182,24 @@ function resolveRegionCredentials(region: CreatorsRegion): {
   clientSecret: string;
   tpsLimit: number;
 } {
-  // Note: `||` not `??` — an empty-string env var must fall through to the
-  // generic AMAZON_CREDENTIAL_ID/SECRET pair.
+  // Note: `||` not `??` — an empty-string env var must fall through.
+  // Supports Amazon Associates Central UI names (AMAZON_<REGION>_CREDENTIAL_ID/SECRET),
+  // LwA OAuth names (AMAZON_LWA_<REGION>_CLIENT_ID/SECRET), and single-pair fallback
+  // (AMAZON_CREDENTIAL_ID/SECRET). Application Name / Application ID are not required.
   const clientId =
+    process.env[`AMAZON_${region}_CREDENTIAL_ID`]?.trim() ||
     process.env[`AMAZON_LWA_${region}_CLIENT_ID`]?.trim() ||
     process.env.AMAZON_CREDENTIAL_ID?.trim() ||
     "";
   const clientSecret =
+    process.env[`AMAZON_${region}_CREDENTIAL_SECRET`]?.trim() ||
     process.env[`AMAZON_LWA_${region}_CLIENT_SECRET`]?.trim() ||
     process.env.AMAZON_CREDENTIAL_SECRET?.trim() ||
     "";
 
   if (!clientId || !clientSecret) {
     throw new Error(
-      `Missing LwA v3.x credentials for region ${region}. Set AMAZON_LWA_${region}_CLIENT_ID and AMAZON_LWA_${region}_CLIENT_SECRET in .env.`
+      `Missing Creators API credentials for region ${region}. Set AMAZON_${region}_CREDENTIAL_ID & AMAZON_${region}_CREDENTIAL_SECRET (or AMAZON_LWA_${region}_CLIENT_ID & AMAZON_LWA_${region}_CLIENT_SECRET) in .env.`
     );
   }
 

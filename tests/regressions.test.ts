@@ -21,9 +21,11 @@ delete process.env.AMAZON_DEFAULT_SITE;
 
 const { normalizeMarketplace, resolveTargetSite } = await import("../src/core/config.js");
 const { CreatorsSqliteStore } = await import("../src/core/sqlite-store.js");
-const { AmazonCreatorsClient, DEFAULT_BROWSE_NODE_RESOURCES } = await import(
-  "../src/core/creators-client.js"
-);
+const {
+  AmazonCreatorsClient,
+  DEFAULT_BROWSE_NODE_RESOURCES,
+  DEFAULT_VARIATION_RESOURCES,
+} = await import("../src/core/creators-client.js");
 const {
   extractAsinsFromListFiles,
   extractAsinsFromPaths,
@@ -464,6 +466,41 @@ test("P2 #3 & #5: Zod validates minPrice <= maxPrice and runDoctorCheck reports 
   assert.equal(doctor.oauthOk, true);
   assert.equal(doctor.catalogOk, true);
   assert.equal(doctor.sampleItemTitle, "Product B09B2SBHQK");
+  store.close();
+});
+
+test("live contract regressions: getVariations omits invalid variationAttributes resource, parses variationDimensions objects, and config supports AMAZON_<REGION>_CREDENTIAL_ID", async () => {
+  assert.ok(!(DEFAULT_VARIATION_RESOURCES as readonly string[]).includes("variationAttributes"));
+
+  // Verify AMAZON_NA_CREDENTIAL_ID/SECRET take precedence cleanly
+  process.env.AMAZON_NA_CREDENTIAL_ID = "ui-cred-id";
+  process.env.AMAZON_NA_CREDENTIAL_SECRET = "ui-cred-secret";
+  const naTarget = resolveTargetSite({ marketplace: "amazon.com", partnerTag: "example-20" });
+  assert.equal(naTarget.clientId, "ui-cred-id");
+  assert.equal(naTarget.clientSecret, "ui-cred-secret");
+  delete process.env.AMAZON_NA_CREDENTIAL_ID;
+  delete process.env.AMAZON_NA_CREDENTIAL_SECRET;
+
+  const store = new CreatorsSqliteStore(":memory:");
+  const { fetchFn } = makeMockFetch(() => ({
+    variationsResult: {
+      items: [rawItem("B08S35399Y")],
+      variationSummary: {
+        pageCount: 2,
+        variationCount: 12,
+        variationDimensions: [
+          { displayName: "Color", name: "color_name", values: ["Black", "Cream"] },
+          { displayName: "Size", name: "size_name", values: ["6 Set", "8 Set"] },
+        ],
+      },
+    },
+  }));
+  const client = new AmazonCreatorsClient(store, fetchFn, { retryDelayMultiplier: 0 });
+  const target = resolveTargetSite({ marketplace: "www.amazon.com", partnerTag: "example-20" });
+  const res = await client.getVariations({ target, asin: "B08S35399Y" });
+  assert.deepEqual(res.variationDimensions, ["Color", "Size"]);
+  assert.equal(res.variationDimensionDetails.length, 2);
+  assert.deepEqual(res.variationDimensionDetails[0]?.values, ["Black", "Cream"]);
   store.close();
 });
 
