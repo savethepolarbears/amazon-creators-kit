@@ -1,0 +1,43 @@
+# amazon-creators-kit
+
+> Unified TypeScript CLI (`amz`) and stdio Model Context Protocol (MCP) server (`amz-mcp`) for the Amazon Creators API v1 (the official replacement for PA-API 5.0), with multi-site routing, regional Login with Amazon (LwA) v3.x OAuth, cross-process SQLite rate limiting, a 23-hour Associates-compliant product cache, and an automated affiliate ASIN & tag auditor.
+
+## Key Capabilities
+
+- **Amazon Creators API v1 Operations:** `SearchItems`, `GetItems` (auto-batched 10/call), `GetVariations` (with `variationDimensions` & price spread), and `GetBrowseNodes` (auto-batched 10/call with recursive `browseNodes.ancestor` unwinding and `browseNodes.children`).
+- **Regional LwA v3.x OAuth:** NA `3.1` (`api.amazon.com`), EU `3.2` (`api.amazon.co.uk`), FE `3.3` (`api.amazon.co.jp`), scope `creatorsapi::default`. Uses **Credential ID** and **Credential Secret** from Associates Central (not Application ID).
+- **Multi-Site Routing:** One process serves multiple Amazon marketplaces and partner tags via `AMAZON_SITES_JSON` and `--site` / `site` overrides.
+- **Shared SQLite State (`node:sqlite`, zero native deps):** Hardened `0600` across `.sqlite`, `-wal`, and `-shm`, keyed by `(region, client_id_hash)` for OAuth tokens and `(client_id_hash, marketplace)` for cross-process rate limiting, plus condition-isolated 23h response caching.
+- **Affiliate Link & Stock Auditor:** Scans Markdown, MDX, HTML, JSON, JSX/TSX, PHP, and TXT content for Amazon URLs and ASIN attributes (`data-asin`, `asin`, `productAsin`); flags `DEAD_OR_INACCESSIBLE`, `OUT_OF_STOCK`, `WRONG_MARKETPLACE`, `MISSING_TAG`, `TAG_MISMATCH`, and `NON_BUY_BOX_ONLY`.
+
+## CLI Commands (`amz`)
+
+- `amz sites [--json]` — List configured sites, marketplaces, tags, and regions.
+- `amz doctor [--site][--region][--json]` — Verify LwA OAuth + 1-item catalog probe.
+- `amz search <keywords> [--site][--index][--count][--page][--sort][--min-price][--max-price][--condition][--refresh][--json]`
+- `amz items <ASIN...> [--site][--condition][--refresh][--json]`
+- `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]`
+- `amz nodes <browseNodeId...> [--site][--refresh][--json]`
+- `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]`
+- `amz cache:purge [--expired-only][--json]`
+- `amz mcp` — Start the stdio MCP server.
+
+## MCP Tools (`amz-mcp`)
+
+All tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true`.
+
+- `amazon_list_sites`
+- `amazon_search_items`
+- `amazon_get_items`
+- `amazon_get_variations`
+- `amazon_get_browse_nodes`
+- `amazon_audit_asins` (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; `includeHealthy: false` by default)
+
+## Documentation
+
+- [README](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/README.md): Overview, quickstart, CLI & MCP reference, FAQ, and PA-API 5.0 migration guide.
+- [Provider Setup](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/docs/PROVIDERS.md): Registration snippets for Claude Code, OpenAI Codex, OpenCode, Google Antigravity, and Claude Desktop.
+- [API Contract Analysis](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/docs/REPORT-ANALYSIS.md): Verification against official Amazon Creators API v1 docs.
+- [MCP Registry Manifest](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/server.json): Official MCP Registry (`server.schema.json`) metadata.
+- [Security Policy](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/SECURITY.md): Credential hygiene, SQLite permissions, and MCP workspace jailing.
+- [Changelog](https://github.com/savethepolarbears/amazon-creators-kit/blob/main/CHANGELOG.md): Release history.

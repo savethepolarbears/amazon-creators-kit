@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest a new CLI flag, MCP tool enhancement, auditor check, or provider snippet
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the CLI command, MCP tool schema, or behavior you want.
+    validations:
+      required: true
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: Amazon Associates Compliance Check
+      options:
+        - label: This proposal respects Amazon's 24-hour price/availability cache ceiling and attribution rules.
+          required: true

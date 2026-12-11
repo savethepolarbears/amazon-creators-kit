@@ -1,11 +1,13 @@
 # amazon-creators-kit
 
 [![CI](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/savethepolarbears/amazon-creators-kit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/savethepolarbears/amazon-creators-kit?sort=semver)](https://github.com/savethepolarbears/amazon-creators-kit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node >=22.18](https://img.shields.io/badge/node-%3E%3D22.18.0-brightgreen.svg)](https://nodejs.org)
 [![MCP SDK v2](https://img.shields.io/badge/MCP%20SDK-v2-purple.svg)](https://modelcontextprotocol.io)
+[![Discussions](https://img.shields.io/github/discussions/savethepolarbears/amazon-creators-kit)](https://github.com/savethepolarbears/amazon-creators-kit/discussions)
 
-Unified TypeScript core for the **Amazon Creators API v1** (the official replacement for PA-API 5.0) with two surfaces over one shared implementation:
+Unified TypeScript **CLI (`amz`)** and **Model Context Protocol (MCP) server (`amz-mcp`)** for the **Amazon Creators API v1** — the official replacement for Amazon Product Advertising API (**PA-API 5.0**):
 
 - **`amz` CLI** — deterministic Zod-validated flags, `--json` output, and semantic exit codes for cron jobs, CI pipelines, and agent harnesses.
 - **`amz-mcp`** — a thin stdio **Model Context Protocol (MCP)** server for AI coding agents and assistants (**Claude Code**, **OpenAI Codex**, **OpenCode**, **Google Antigravity**, and **Claude Desktop**).
@@ -131,6 +133,84 @@ claude mcp add -s user amazon-creators \
 - **23-hour maximum cache TTL** — product prices, availability, deals, and image URLs expire after 23 hours and are physically purged on store startup or via `amz cache:purge`.
 - **Mandatory price timestamps & disclaimers** — every normalized item includes `priceTimestampLabel` (`"Amazon price as of DD Mon YYYY, HH:MM UTC"`) and `associatesDisclaimer`.
 - **Untouched attributed URLs & image links** — never self-host Amazon images; render `imageUrl` and `detailPageURL` verbatim with `rel="nofollow sponsored noopener"` (`linkRel`).
+
+---
+
+## Migrating from PA-API 5.0 to Amazon Creators API v1
+
+If you are migrating scripts, affiliate plugins, or AI workflows off Amazon **PA-API 5.0**, `amazon-creators-kit` handles every breaking contract change out of the box:
+
+| Area | Legacy PA-API 5.0 | Amazon Creators API v1 (`amazon-creators-kit`) |
+| --- | --- | --- |
+| **Authentication** | AWS SigV4 (`Access Key` + `Secret Key` per request) | Regional **Login with Amazon (LwA) v3.x OAuth** (`Credential ID` + `Credential Secret`, cached 1h bearer token) |
+| **Offers & Pricing** | `Offers.Listings.*` | `offersV2.listings.*` including `dealDetails`, `isBuyBoxWinner`, and `availability` |
+| **Browse Nodes** | Flat parent lookup | `browseNodes.ancestor` (recursive linked object unwound automatically) + `browseNodes.children` |
+| **Variations** | `VariationSummary.VariationDimension` | `variationSummary.variationDimensions` object arrays (`{ name, displayName, values }`) |
+| **Empty Search / Standalone ASIN** | Empty array or error code | HTTP 404 `ResourceNotFoundException` normalized cleanly to `items: []` |
+| **Multi-Site Rate Limiting** | Per-process sleep / ad-hoc retries | Cross-process SQLite slot reservation keyed by `(client_id_hash, marketplace)` + `Retry-After` handling |
+
+---
+
+## Automated Affiliate Link Auditing in GitHub Actions
+
+Use `amz audit` in any blog, Astro, Next.js, Hugo, or WordPress content repository to catch dead ASINs, out-of-stock products, wrong-marketplace URLs, and missing/mismatched `?tag=` attribution on a weekly schedule:
+
+```yaml
+name: Weekly Amazon Affiliate Audit
+on:
+  schedule:
+    - cron: "0 8 * * 1" # Mondays 08:00 UTC
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install amazon-creators-kit
+        run: |
+          git clone --depth 1 https://github.com/savethepolarbears/amazon-creators-kit.git /tmp/amz-kit
+          npm --prefix /tmp/amz-kit ci --no-audit --no-fund
+          npm --prefix /tmp/amz-kit run build
+      - name: Audit Markdown & MDX affiliate links
+        env:
+          AMAZON_NA_CREDENTIAL_ID: ${{ secrets.AMAZON_NA_CREDENTIAL_ID }}
+          AMAZON_NA_CREDENTIAL_SECRET: ${{ secrets.AMAZON_NA_CREDENTIAL_SECRET }}
+          AMAZON_SITES_JSON: ${{ secrets.AMAZON_SITES_JSON }}
+        run: |
+          node --disable-warning=ExperimentalWarning /tmp/amz-kit/dist/cli.js \
+            audit --scan ./content --site us-main --json
+```
+
+`amz audit` exits `0` when all links are healthy and `2` when dead or out-of-stock ASINs are detected (pass `--no-fail` to report without failing the workflow).
+
+---
+
+## FAQ & Common Gotchas
+
+### What is the difference between Application ID and Credential ID in Associates Central?
+In **Associates Central → Tools → Creators API**, Amazon displays four fields: **Application**, **Application ID**, **Credential ID**, and **Credential Secret**. Only **Credential ID** (`AMAZON_<REGION>_CREDENTIAL_ID`) and **Credential Secret** (`AMAZON_<REGION>_CREDENTIAL_SECRET`) are used by the LwA OAuth endpoint. Application name and Application ID are UI metadata only.
+
+### Why do I get HTTP 429 rate-limit errors when running multiple affiliate sites?
+Amazon enforces Creators API TPS quotas per Associates credential pool and marketplace — **not** per tracking tag (`partnerTag`). `amazon-creators-kit` keys its SQLite rate-limit bucket on `(client_id_hash, marketplace)` so multiple partner tags sharing one account never exceed your `AMAZON_TPS_<REGION>` ceiling across concurrent CLI or MCP processes.
+
+### Why did my `GetBrowseNodes` or `GetVariations` call fail with HTTP 400 / 404?
+Amazon's live Creators API v1 rejects item-level `browseNodeInfo.*` strings on `GetBrowseNodes` (valid resources are `browseNodes.ancestor` and `browseNodes.children`) and rejects `"variationAttributes"` in `GetVariations` `resources`. Zero-match searches and standalone ASIN variation lookups also return HTTP 404 `ResourceNotFoundException`. All of these are handled automatically in `src/core/creators-client.ts`.
+
+### Is caching Amazon prices in SQLite compliant with the Associates Operating Agreement?
+Yes — Amazon permits caching product pricing and availability for up to 24 hours. `amazon-creators-kit` enforces a strict **23-hour** TTL, physically purges expired rows on startup (and via `amz cache:purge`), emits UTC `priceTimestampLabel` + `associatesDisclaimer` on every item, and preserves `detailPageURL` and `imageUrl` verbatim.
+
+---
+
+## Discovery & Ecosystem Metadata
+
+- **Official MCP Registry manifest:** [`server.json`](server.json) (`io.github.savethepolarbears/amazon-creators-kit`)
+- **Glama directory manifest:** [`glama.json`](glama.json)
+- **LLM & AI crawler index:** [`llms.txt`](llms.txt)
+- **API contract verification report:** [`docs/REPORT-ANALYSIS.md`](docs/REPORT-ANALYSIS.md)
 
 ---
 

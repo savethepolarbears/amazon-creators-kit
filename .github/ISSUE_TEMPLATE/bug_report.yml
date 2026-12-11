@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a bug in the amz CLI, amz-mcp server, Creators API client, or ASIN auditor
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste real Credential IDs, Credential Secrets, LwA tokens, or private `.env` files.**
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - CLI (`amz`)
+        - MCP Server (`amz-mcp`)
+        - Creators API Client (`creators-client.ts`)
+        - Affiliate Auditor (`auditor.ts`)
+        - SQLite Cache / Rate Limiter (`sqlite-store.ts`)
+        - Configuration / Docs
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `amz ...` or invoke MCP tool `amazon_...`
+        2. Observe error / unexpected output
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, OS, and MCP host (if applicable)
+      placeholder: "Node v22.18.0, macOS 15, Claude Code"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Error Output / Logs
+      render: shell
