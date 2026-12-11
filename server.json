@@ -1,0 +1,90 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.savethepolarbears/amazon-creators-kit",
+  "title": "Amazon Creators Kit",
+  "description": "Amazon Creators API v1 (PA-API 5.0 replacement) MCP server with multi-site routing & ASIN auditing.",
+  "version": "1.1.1",
+  "websiteUrl": "https://github.com/savethepolarbears/amazon-creators-kit",
+  "repository": {
+    "url": "https://github.com/savethepolarbears/amazon-creators-kit",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "amazon-creators-kit",
+      "version": "1.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AMAZON_NA_CREDENTIAL_ID",
+          "description": "North America (v3.1) Creators API Credential ID from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_NA_CREDENTIAL_SECRET",
+          "description": "North America (v3.1) Creators API Credential Secret from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_EU_CREDENTIAL_ID",
+          "description": "Europe (v3.2) Creators API Credential ID from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_EU_CREDENTIAL_SECRET",
+          "description": "Europe (v3.2) Creators API Credential Secret from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_FE_CREDENTIAL_ID",
+          "description": "Far East (v3.3) Creators API Credential ID from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_FE_CREDENTIAL_SECRET",
+          "description": "Far East (v3.3) Creators API Credential Secret from Associates Central.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AMAZON_SITES_JSON",
+          "description": "JSON map of site aliases to { marketplace, partnerTag, credentialRegion? }.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "{\"us-main\":{\"marketplace\":\"www.amazon.com\",\"partnerTag\":\"yourtag-20\",\"credentialRegion\":\"NA\"}}"
+        },
+        {
+          "name": "AMAZON_DEFAULT_SITE",
+          "description": "Default site alias used when the site parameter is omitted.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "us-main"
+        },
+        {
+          "name": "AMAZON_ENV_FILE",
+          "description": "Optional absolute path to a .env file containing credentials and AMAZON_SITES_JSON.",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "AMAZON_AUDIT_ROOT",
+          "description": "Optional root directory confining amazon_audit_asins file scanning (defaults to cwd).",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

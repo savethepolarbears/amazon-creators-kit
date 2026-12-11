@@ -1,5 +1,6 @@
 {
   "name": "amazon-creators-kit",
+  "mcpName": "io.github.savethepolarbears/amazon-creators-kit",
   "version": "1.1.1",
   "description": "Production-ready TypeScript CLI (`amz`) and stdio MCP server (`amz-mcp`) for the Amazon Creators API v1 (PA-API 5.0 replacement) with multi-site routing, shared SQLite OAuth/rate-limit/23h cache, and affiliate ASIN auditing.",
   "type": "module",
@@ -16,6 +17,7 @@
     "node": ">=22.18.0"
   },
   "bin": {
+    "amazon-creators-kit": "./dist/mcp.js",
     "amz": "./dist/cli.js",
     "amz-mcp": "./dist/mcp.js"
   },
@@ -23,6 +25,8 @@
     "dist",
     "examples",
     "docs",
+    "server.json",
+    "llms.txt",
     "README.md",
     "SECURITY.md",
     "CHANGELOG.md",
@@ -30,24 +34,26 @@
   ],
   "keywords": [
     "amazon",
+    "amazon-api",
     "amazon-creators-api",
     "creators-api",
     "pa-api",
+    "paapi5",
     "pa-api-replacement",
     "amazon-associates",
-    "affiliate",
+    "amazon-affiliate",
     "affiliate-marketing",
     "asin-checker",
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "ai-agents",
     "cli",
     "typescript",
     "sqlite",
     "claude-code",
     "claude-desktop",
     "codex",
-    "opencode",
     "antigravity"
   ],
   "scripts": {

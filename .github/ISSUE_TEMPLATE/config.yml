@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Setup Help & Show-and-Tell
+    url: https://github.com/savethepolarbears/amazon-creators-kit/discussions
+    about: Ask questions about Amazon Creators API v1 migration, multi-site configs, or MCP host setup.
+  - name: Report a Security Vulnerability
+    url: https://github.com/savethepolarbears/amazon-creators-kit/security/advisories/new
+    about: Privately report credential, SQLite permission, or MCP sandbox issues.
