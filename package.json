@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/savethepolarbears/amazon-creators-kit.git"
+    "url": "git+https://github.com/savethepolarbears/amazon-creators-kit.git"
   },
   "homepage": "https://github.com/savethepolarbears/amazon-creators-kit#readme",
   "bugs": {
@@ -17,9 +17,9 @@
     "node": ">=22.18.0"
   },
   "bin": {
-    "amazon-creators-kit": "./dist/mcp.js",
-    "amz": "./dist/cli.js",
-    "amz-mcp": "./dist/mcp.js"
+    "amazon-creators-kit": "dist/mcp.js",
+    "amz": "dist/cli.js",
+    "amz-mcp": "dist/mcp.js"
   },
   "files": [
     "dist",
