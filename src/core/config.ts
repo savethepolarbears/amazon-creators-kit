@@ -1,13 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { PROJECT_ROOT } from "../project-root.js";
 import * as z from "zod/v4";
 import { type CreatorsRegion, RegionSchema } from "./schemas.js";
 
 export type { CreatorsRegion };
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const ENV_PATH = process.env.AMAZON_ENV_FILE ?? resolve(PROJECT_ROOT, ".env");
 
 if (existsSync(ENV_PATH)) {

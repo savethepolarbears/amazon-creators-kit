@@ -41,7 +41,7 @@ Usage:
   amz nodes <browseNodeId...> [--site <alias>] [--refresh] [--json]
   amz audit [--scan <file-or-dir>...] [--asin-file <path>...] [--asins <ASIN,ASIN>] [--site <alias>] [--allow-preorder] [--refresh] [--no-fail] [--json]
   amz doctor [--site <alias>] [--region NA|EU|FE] [--json]
-  amz cache:purge [--expired-only] [--json]
+  amz cache:purge [--expired-only] [--json]  (all sites, no target flags)
   amz mcp
 
 Global Target Flags:
@@ -109,9 +109,10 @@ function printItemSummary(items: ReadonlyArray<NormalizedCatalogItem>): void {
 }
 
 async function runCli(): Promise<void> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: process.argv.slice(2),
     allowPositionals: true,
+    tokens: true,
     options: {
       help: { type: "boolean", short: "h", default: false },
       version: { type: "boolean", short: "v", default: false },
@@ -172,6 +173,13 @@ async function runCli(): Promise<void> {
   }
 
   if (subcommand === "cache:purge") {
+    // Opening the store already purges expired entries. Reject ambiguous scope first.
+    const unsupported = tokens.some(
+      (token) => token.kind === "option" && token.name !== "expired-only" && token.name !== "json"
+    );
+    if (positionals.length !== 1 || unsupported) {
+      throw new Error("cache:purge applies to all sites. Usage: amz cache:purge [--expired-only] [--json]");
+    }
     const store = new CreatorsSqliteStore();
     try {
       const dbPath = resolveStateDbPath();
@@ -195,6 +203,10 @@ async function runCli(): Promise<void> {
     } finally {
       store.close();
     }
+  }
+
+  if (!["doctor", "search", "items", "variations", "nodes", "audit"].includes(subcommand)) {
+    throw new Error(`Unknown subcommand '${subcommand}'. Run 'amz --help' for usage.`);
   }
 
   const parsedRegion = values.region
@@ -473,10 +485,7 @@ async function runCli(): Promise<void> {
       if (report.hasIssues && !values["no-fail"]) {
         process.exitCode = 2;
       }
-      return;
     }
-
-    throw new Error(`Unknown subcommand '${subcommand}'. Run 'amz --help' for usage.`);
   } finally {
     store.close();
   }

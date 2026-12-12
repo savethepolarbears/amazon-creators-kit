@@ -1,0 +1,22 @@
+{
+  "name": "amazon-creators-kit-plugins",
+  "owner": {
+    "name": "savethepolarbears"
+  },
+  "plugins": [
+    {
+      "name": "amazon-creators-kit",
+      "source": "./",
+      "description": "Search Amazon Creators by marketplace and audit affiliate links for incorrect tags, availability and site mismatches.",
+      "version": "1.1.1",
+      "license": "MIT",
+      "keywords": [
+        "amazon",
+        "affiliate",
+        "creators-api",
+        "asin",
+        "mcp"
+      ]
+    }
+  ]
+}

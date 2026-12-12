@@ -1,0 +1,13 @@
+{
+  "name": "amazon-creators-kit",
+  "version": "1.1.1",
+  "description": "Search Amazon Creators by marketplace and audit affiliate links for incorrect tags, availability and site mismatches.",
+  "mcpServers": {
+    "amazon-creators-kit": {
+      "command": "node",
+      "args": [
+        "${extensionPath}/dist/mcp.js"
+      ]
+    }
+  }
+}

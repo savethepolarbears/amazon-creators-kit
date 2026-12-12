@@ -94,7 +94,7 @@ npm link
 | `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]` | `GetVariations` with price spread & child ASINs |
 | `amz nodes <browseNodeId...> [--site][--refresh][--json]` | `GetBrowseNodes`, auto-chunked 10/call, recursive `ancestor` ladder + `children` |
 | `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]` | Dead/OOS + wrong-marketplace/tag-mismatch audit; exits `2` on issues unless `--no-fail` |
-| `amz cache:purge [--expired-only][--json]` | Purge `api_cache` rows without clearing LwA OAuth tokens or rate-limit state |
+| `amz cache:purge [--expired-only] [--json]` | Purge cached responses across **all sites**. Use `--expired-only` to retain live rows. Site and target filters are rejected. Tokens and rate-limit state are preserved. |
 | `amz mcp` | Start the stdio MCP server |
 
 **Global flags:** `--site/-s`, `--marketplace`, `--partner-tag`, `--region`, `--refresh/-r`, `--json/-j`, `--version/-v`, `--help/-h`.
@@ -135,6 +135,8 @@ Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and conf
 ---
 
 ## Registering with Your Agent Host
+
+For a standalone plugin with two shared skills, run `npm run plugin:check` then `npm run plugin:pack`. Follow the [local plugin guide](PLUGIN.md) for installation, offline checks and regression review. Choose either a plugin or a direct MCP registration per client.
 
 Step-by-step, copy-pasteable configs for **Claude Code**, **Codex CLI / ChatGPT desktop**, **OpenCode**, **Google Antigravity**, and **Claude Desktop** live in **[docs/PROVIDERS.md](docs/PROVIDERS.md)** with ready-to-copy snippets under [`examples/`](examples/).
 
