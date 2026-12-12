@@ -1,0 +1,35 @@
+{
+  "name": "amazon-creators-kit",
+  "version": "1.1.1",
+  "description": "Search Amazon Creators by marketplace and audit affiliate links for incorrect tags, availability and site mismatches.",
+  "homepage": "https://github.com/savethepolarbears/amazon-creators-kit#readme",
+  "repository": "https://github.com/savethepolarbears/amazon-creators-kit",
+  "license": "MIT",
+  "keywords": [
+    "amazon",
+    "affiliate",
+    "creators-api",
+    "asin",
+    "mcp"
+  ],
+  "author": {
+    "name": "savethepolarbears"
+  },
+  "skills": "./skills",
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "Amazon Creators Kit",
+    "shortDescription": "Check Amazon affiliate links",
+    "longDescription": "Search Amazon Creators by marketplace and audit affiliate links for incorrect tags, availability and site mismatches.",
+    "developerName": "savethepolarbears",
+    "category": "Data & Analytics",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.com/savethepolarbears/amazon-creators-kit",
+    "defaultPrompt": [
+      "List my configured Amazon sites without a live catalog request",
+      "Audit these ASINs for a selected site and explain any gaps"
+    ]
+  }
+}

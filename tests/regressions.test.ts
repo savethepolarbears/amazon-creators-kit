@@ -504,21 +504,44 @@ test("live contract regressions: getVariations omits invalid variationAttributes
   store.close();
 });
 
-test("P2 #4: built CLI rejects NaN flags & built MCP server responds cleanly and exits on stdin EOF", () => {
+test("built CLI rejects ambiguous purges, unknown commands and NaN flags & MCP exits on stdin EOF", () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "pipe" });
+
+  const dbPath = join(mkdtempSync(join(tmpdir(), "amz-cli-")), "state.sqlite");
+  const cli = (...args: string[]) => spawnSync(
+    process.execPath,
+    ["--disable-warning=ExperimentalWarning", "dist/cli.js", ...args, "--json"],
+    { cwd: repoRoot, encoding: "utf8", env: {
+      AMAZON_ENV_FILE: process.env.AMAZON_ENV_FILE,
+      AMAZON_STATE_DB_PATH: dbPath,
+    } }
+  );
+
+  const typo = cli("serach");
+  assert.equal(typo.status, 1);
+  assert.match(JSON.parse(typo.stderr).error, /Unknown subcommand/);
+  assert.equal(existsSync(dbPath), false);
+  for (const args of [["--site", "us-demo"], ["-s", "us-demo"], ["us-demo"], ["--asins", "B09B2SBHQK"]]) {
+    const result = cli("cache:purge", ...args);
+    assert.equal(result.status, 1);
+    assert.match(JSON.parse(result.stderr).error, /applies to all sites/);
+    assert.equal(existsSync(dbPath), false);
+  }
+  const expired = cli("cache:purge", "--expired-only");
+  assert.equal(expired.status, 0);
+  assert.equal(JSON.parse(expired.stdout).mode, "expired-only");
 
   // CLI rejects non-integer --count instead of passing NaN
   const badCli = spawnSync(
     process.execPath,
     ["dist/cli.js", "search", "headphones", "--marketplace", "amazon.com", "--partner-tag", "tag-20", "--count", "abc", "--json"],
-    { cwd: repoRoot, encoding: "utf8", env: { ...process.env } }
+    { cwd: repoRoot, encoding: "utf8", env: { ...process.env, AMAZON_STATE_DB_PATH: dbPath } }
   );
   assert.equal(badCli.status, 1);
   assert.match(badCli.stderr, /Invalid integer for --count/);
 
   // MCP stdio smoke test + clean exit on stdin EOF
-  const dbPath = join(mkdtempSync(join(tmpdir(), "amz-mcp-")), "state.sqlite");
   const input = [
     JSON.stringify({
       jsonrpc: "2.0",

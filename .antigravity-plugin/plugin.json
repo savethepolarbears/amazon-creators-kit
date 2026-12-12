@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "amazon-creators-kit",
+  "version": "1.1.1",
+  "description": "Search Amazon Creators by marketplace and audit affiliate links for incorrect tags, availability and site mismatches.",
+  "homepage": "https://github.com/savethepolarbears/amazon-creators-kit#readme",
+  "repository": "https://github.com/savethepolarbears/amazon-creators-kit",
+  "license": "MIT",
+  "keywords": [
+    "amazon",
+    "affiliate",
+    "creators-api",
+    "asin",
+    "mcp"
+  ],
+  "displayName": "Amazon Creators Kit",
+  "suggestedPrompts": [
+    "List my configured Amazon sites without a live catalog request",
+    "Audit these ASINs for a selected site and explain any gaps"
+  ]
+}
