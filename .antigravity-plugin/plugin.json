@@ -14,6 +14,7 @@
     "mcp"
   ],
   "displayName": "Amazon Creators Kit",
+  "logo": "assets/icon.png",
   "suggestedPrompts": [
     "List my configured Amazon sites without a live catalog request",
     "Audit these ASINs for a selected site and explain any gaps"

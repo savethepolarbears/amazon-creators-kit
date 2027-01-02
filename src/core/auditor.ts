@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve } from "node:path";
-import { normalizeMarketplace, type ResolvedTargetSite } from "./config.js";
+import { normalizeMarketplace, type ResolvedTargetSite, type SiteConfig } from "./config.js";
 import type { AmazonCreatorsClient, NormalizedCatalogItem } from "./creators-client.js";
 import { ASIN_REGEX } from "./schemas.js";
 
@@ -14,7 +14,17 @@ const SCANNABLE_EXTENSIONS = new Set([
   ".tsx",
   ".ts",
   ".jsx",
+  ".js",
+  ".mjs",
+  ".cjs",
   ".php",
+  ".astro",
+  ".svelte",
+  ".vue",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".xml",
 ]);
 
 const IGNORED_DIRS = new Set([
@@ -29,13 +39,18 @@ const IGNORED_DIRS = new Set([
 
 export const MAX_SCANNABLE_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const MAX_SCANNED_FILES = 10_000;
+const MAX_REPORTED_SHORTLINKS = 100;
 
-// Matches Amazon product URLs across all international domains and captures:
-//   [1] domain (e.g. www.amazon.de or amazon.com)
+// Matches Amazon product URLs across all international domains (including legacy smile/mobile
+// subdomains and /o/ASIN/ or /gp/offer-listing/ paths) and captures:
+//   [1] domain (e.g. www.amazon.de, amazon.com, smile.amazon.com)
 //   [2] 10-char ASIN
-//   [3] optional query string (without leading '?')
+//   [3] optional suffix starting with its delimiter ('/', '?', or '#')
 const AMAZON_URL_PATTERN =
-  /\b((?:www\.)?amazon\.[a-z.]{2,6})\/(?:[^\s"'<>?#]+\/)?(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/ASIN)\/([A-Z0-9]{10})(?:[/?#]([^\s"'<>)\]]*))?/gi;
+  /\b((?:www\.|smile\.|m\.)?amazon\.[a-z.]{2,6})\/(?:[^\s"'<>?#]+\/)?(?:dp|gp\/product|gp\/aw\/d|gp\/offer-listing|exec\/obidos\/ASIN|o\/ASIN)\/([A-Z0-9]{10})([/?#][^\s"'<>)\]]*)?/gi;
+
+// Matches Amazon affiliate shortlinks that cannot be statically resolved without HTTP redirects
+const AMAZON_SHORTLINK_PATTERN = /\bhttps?:\/\/(?:amzn\.to|a\.co)\/[^\s"'<>)\]]+/gi;
 
 // Matches HTML/JSX/JSON/PHP attributes including camelCase React/Gutenberg props like productAsin="B0..."
 const ATTRIBUTE_ASIN_PATTERN =
@@ -53,7 +68,13 @@ export interface AsinOccurrence {
   urlPartnerTag?: string | null;
 }
 
-export type AsinHealthStatus = "HEALTHY" | "OUT_OF_STOCK" | "DEAD_OR_INACCESSIBLE";
+export interface ShortLinkOccurrence {
+  url: string;
+  file: string;
+  line: number;
+}
+
+export type AsinHealthStatus = "HEALTHY" | "OUT_OF_STOCK" | "DEAD_OR_INACCESSIBLE" | "UNCHECKED";
 
 export type AuditWarningCode =
   | "WRONG_MARKETPLACE"
@@ -86,11 +107,15 @@ export interface AuditReport {
   site: string;
   marketplace: string;
   partnerTag: string;
+  offline: boolean;
   totalUniqueAsins: number;
   healthyCount: number;
   outOfStockCount: number;
   deadCount: number;
+  uncheckedCount: number;
   warningCount: number;
+  unverifiedShortLinkCount: number;
+  unverifiedShortLinks: ShortLinkOccurrence[];
   omittedHealthyCount: number;
   skippedLargeFiles: number;
   skippedSymlinks: number;
@@ -111,6 +136,8 @@ export interface ExtractAsinsOptions {
 
 export interface ExtractAsinsStats {
   occurrences: Map<string, AsinOccurrence[]>;
+  shortLinks: ShortLinkOccurrence[];
+  shortLinkCount: number;
   skippedLargeFiles: number;
   skippedSymlinks: number;
 }
@@ -129,16 +156,22 @@ function resolveWithinRoot(
     ? resolve(candidatePath)
     : resolve(logicalRoot, candidatePath);
 
-  if (!existsSync(resolvedCandidate)) {
+  let lst;
+  try {
+    lst = lstatSync(resolvedCandidate);
+  } catch (err) {
     if (!isWithinDir(logicalRoot, resolvedCandidate) && !isWithinDir(realRoot, resolvedCandidate)) {
       throw new Error(
         `Path '${candidatePath}' escapes allowed audit root '${realRoot}'. Set AMAZON_AUDIT_ROOT to allow scanning another directory.`
       );
     }
-    return resolvedCandidate;
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      throw new Error(`Audit path not found: '${candidatePath}'`);
+    }
+    throw err;
   }
 
-  const lst = lstatSync(resolvedCandidate);
   if (lst.isSymbolicLink()) {
     // Still verify the link entry itself resides inside the root before skipping
     if (!isWithinDir(logicalRoot, resolvedCandidate) && !isWithinDir(realRoot, resolvedCandidate)) {
@@ -177,7 +210,16 @@ function collectFilesRecursively(
       ? resolveWithinRoot(targetPath, state.logicalRoot, state.realRoot)
       : resolve(targetPath);
 
-  const lst = lstatSync(abs);
+  let lst;
+  try {
+    lst = lstatSync(abs);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error(`Audit path not found: '${targetPath}'`);
+    }
+    throw err;
+  }
+
   if (lst.isSymbolicLink()) {
     state.skippedSymlinks++;
     return;
@@ -215,21 +257,19 @@ function collectFilesRecursively(
   }
 }
 
+/**
+ * Extracts `?tag=` strictly from a URL query string (never from `#fragments` or
+ * `/path` segments), decoding HTML `&amp;` entity separators common in HTML/PHP/MDX.
+ */
 function extractTagFromUrlSuffix(suffix?: string): string | null {
   if (!suffix) return null;
-  const qIndex = suffix.indexOf("?");
-  // Suffix starts right after the ASIN's trailing delimiter ('/', '?', or '#')
-  let queryStr = "";
-  if (qIndex >= 0) {
-    queryStr = suffix.slice(qIndex + 1);
-  } else if (suffix.includes("=")) {
-    queryStr = suffix;
-  } else {
-    return null;
-  }
-  const hashIdx = queryStr.indexOf("#");
-  if (hashIdx >= 0) queryStr = queryStr.slice(0, hashIdx);
-  queryStr = queryStr.replace(/[.,;!?]+$/, "");
+  const decoded = suffix.replace(/&amp;/gi, "&");
+  const hashIdx = decoded.indexOf("#");
+  const beforeHash = hashIdx >= 0 ? decoded.slice(0, hashIdx) : decoded;
+  const qIdx = beforeHash.indexOf("?");
+  if (qIdx < 0) return null;
+
+  const queryStr = beforeHash.slice(qIdx + 1).replace(/[.,;!?]+$/, "");
   const params = new URLSearchParams(queryStr);
   const tag = params.get("tag")?.trim();
   return tag || null;
@@ -257,7 +297,7 @@ function recordOccurrence(
 }
 
 /**
- * Scans files and directories for Amazon product URLs and ASIN attributes.
+ * Scans files and directories for Amazon product URLs, shortlinks, and ASIN attributes.
  * Never treats bare prose words in `.txt` files as ASINs (use `extractAsinsFromListFiles`
  * for explicit plain-text ASIN lists).
  */
@@ -282,6 +322,8 @@ export function extractAsinsFromPathsWithStats(
   }
 
   const occurrences = new Map<string, AsinOccurrence[]>();
+  const shortLinks: ShortLinkOccurrence[] = [];
+  let shortLinkCount = 0;
 
   for (const file of files) {
     const content = readFileSync(file, "utf8");
@@ -306,6 +348,16 @@ export function extractAsinsFromPathsWithStats(
         });
       }
 
+      AMAZON_SHORTLINK_PATTERN.lastIndex = 0;
+      let shortMatch: RegExpExecArray | null;
+      while ((shortMatch = AMAZON_SHORTLINK_PATTERN.exec(lineText)) !== null) {
+        const rawUrl = shortMatch[0].replace(/[.,;!?]+$/, "");
+        shortLinkCount++;
+        if (shortLinks.length < MAX_REPORTED_SHORTLINKS) {
+          shortLinks.push({ url: rawUrl, file, line: lineNo });
+        }
+      }
+
       ATTRIBUTE_ASIN_PATTERN.lastIndex = 0;
       let attrMatch: RegExpExecArray | null;
       while ((attrMatch = ATTRIBUTE_ASIN_PATTERN.exec(lineText)) !== null) {
@@ -321,6 +373,8 @@ export function extractAsinsFromPathsWithStats(
 
   return {
     occurrences,
+    shortLinks,
+    shortLinkCount,
     skippedLargeFiles: state.skippedLargeFiles,
     skippedSymlinks: state.skippedSymlinks,
   };
@@ -355,7 +409,15 @@ export function extractAsinsFromListFiles(
       logicalRoot && realRoot
         ? resolveWithinRoot(p, logicalRoot, realRoot)
         : resolve(p);
-    const lst = lstatSync(abs);
+    let lst;
+    try {
+      lst = lstatSync(abs);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        throw new Error(`ASIN list file not found: '${p}'`);
+      }
+      throw err;
+    }
     if (lst.isSymbolicLink()) {
       throw new Error(`Refusing to read symlinked ASIN list file '${p}'.`);
     }
@@ -384,29 +446,36 @@ export function extractAsinsFromListFiles(
 }
 
 export async function runAsinAudit(params: {
-  client: AmazonCreatorsClient;
-  target: ResolvedTargetSite;
+  client?: AmazonCreatorsClient;
+  target: SiteConfig | ResolvedTargetSite;
   explicitAsins?: ReadonlyArray<string>;
   scanPaths?: ReadonlyArray<string>;
   asinFiles?: ReadonlyArray<string>;
   rootDir?: string;
   allowPreorder?: boolean;
+  offline?: boolean;
+  failOnWarnings?: boolean;
   includeHealthy?: boolean;
   maxOccurrencesPerAsin?: number;
   refresh?: boolean;
 }): Promise<AuditReport> {
+  const offline = Boolean(params.offline);
   const extractOpts: ExtractAsinsOptions | undefined = params.rootDir
     ? { rootDir: params.rootDir }
     : undefined;
 
   let skippedLargeFiles = 0;
   let skippedSymlinks = 0;
+  let unverifiedShortLinkCount = 0;
+  let unverifiedShortLinks: ShortLinkOccurrence[] = [];
   const occurrenceMap = new Map<string, AsinOccurrence[]>();
 
   if (params.scanPaths?.length) {
     const scanRes = extractAsinsFromPathsWithStats(params.scanPaths, extractOpts);
     skippedLargeFiles = scanRes.skippedLargeFiles;
     skippedSymlinks = scanRes.skippedSymlinks;
+    unverifiedShortLinkCount = scanRes.shortLinkCount;
+    unverifiedShortLinks = scanRes.shortLinks;
     for (const [asin, list] of scanRes.occurrences.entries()) {
       occurrenceMap.set(asin, [...list]);
     }
@@ -435,11 +504,15 @@ export async function runAsinAudit(params: {
       site: params.target.alias,
       marketplace: params.target.marketplace,
       partnerTag: params.target.partnerTag,
+      offline,
       totalUniqueAsins: 0,
       healthyCount: 0,
       outOfStockCount: 0,
       deadCount: 0,
+      uncheckedCount: 0,
       warningCount: 0,
+      unverifiedShortLinkCount,
+      unverifiedShortLinks,
       omittedHealthyCount: 0,
       skippedLargeFiles,
       skippedSymlinks,
@@ -450,21 +523,29 @@ export async function runAsinAudit(params: {
     };
   }
 
-  const batchResult = await params.client.getItems({
-    target: params.target,
-    asins: allAsins,
-    refresh: params.refresh,
-  });
-
   const itemByAsin = new Map<string, NormalizedCatalogItem>();
-  for (const item of batchResult.items) {
-    itemByAsin.set(item.asin, item);
-  }
-
   const errorByAsin = new Map<string, string>();
-  for (const err of batchResult.errors) {
-    if (err.asin) {
-      errorByAsin.set(err.asin, `${err.code}: ${err.message}`);
+  let cacheHits = 0;
+  let apiBatchesExecuted = 0;
+
+  if (!offline) {
+    if (!params.client || !("clientId" in params.target)) {
+      throw new Error("Live ASIN audit requires an authenticated AmazonCreatorsClient and resolved credentials.");
+    }
+    const batchResult = await params.client.getItems({
+      target: params.target,
+      asins: allAsins,
+      refresh: params.refresh,
+    });
+    cacheHits = batchResult.cacheHits;
+    apiBatchesExecuted = batchResult.apiBatchesExecuted;
+    for (const item of batchResult.items) {
+      itemByAsin.set(item.asin, item);
+    }
+    for (const err of batchResult.errors) {
+      if (err.asin) {
+        errorByAsin.set(err.asin, `${err.code}: ${err.message}`);
+      }
     }
   }
 
@@ -474,12 +555,12 @@ export async function runAsinAudit(params: {
   let healthyCount = 0;
   let outOfStockCount = 0;
   let deadCount = 0;
+  let uncheckedCount = 0;
   let warningCount = 0;
   let omittedHealthyCount = 0;
   const entries: AuditedAsinEntry[] = [];
 
   for (const asin of allAsins) {
-    const item = itemByAsin.get(asin);
     const allOccurrences = occurrenceMap.get(asin) ?? [];
     const trimmedOccurrences = allOccurrences.slice(0, maxOccurrences);
     const warnings: AuditWarning[] = [];
@@ -512,6 +593,30 @@ export async function runAsinAudit(params: {
       }
     }
 
+    if (offline) {
+      uncheckedCount++;
+      warningCount += warnings.length;
+      if (includeHealthy || warnings.length > 0) {
+        entries.push({
+          asin,
+          status: "UNCHECKED",
+          reason: "Offline link/tag check only (catalog lookup skipped)",
+          title: null,
+          displayPrice: null,
+          availabilityType: null,
+          isBuyBoxWinner: null,
+          detailPageURL: null,
+          warnings,
+          occurrences: trimmedOccurrences,
+          totalOccurrences: allOccurrences.length,
+        });
+      } else {
+        omittedHealthyCount++;
+      }
+      continue;
+    }
+
+    const item = itemByAsin.get(asin);
     if (!item) {
       deadCount++;
       warningCount += warnings.length;
@@ -586,7 +691,8 @@ export async function runAsinAudit(params: {
   const severityRank: Record<AsinHealthStatus, number> = {
     DEAD_OR_INACCESSIBLE: 0,
     OUT_OF_STOCK: 1,
-    HEALTHY: 2,
+    UNCHECKED: 2,
+    HEALTHY: 3,
   };
   entries.sort((a, b) => severityRank[a.status] - severityRank[b.status]);
 
@@ -594,17 +700,22 @@ export async function runAsinAudit(params: {
     site: params.target.alias,
     marketplace: params.target.marketplace,
     partnerTag: params.target.partnerTag,
+    offline,
     totalUniqueAsins: allAsins.length,
     healthyCount,
     outOfStockCount,
     deadCount,
+    uncheckedCount,
     warningCount,
+    unverifiedShortLinkCount,
+    unverifiedShortLinks,
     omittedHealthyCount,
     skippedLargeFiles,
     skippedSymlinks,
-    cacheHits: batchResult.cacheHits,
-    apiBatchesExecuted: batchResult.apiBatchesExecuted,
-    hasIssues: deadCount > 0 || outOfStockCount > 0,
+    cacheHits,
+    apiBatchesExecuted,
+    hasIssues:
+      deadCount > 0 || outOfStockCount > 0 || Boolean(params.failOnWarnings && warningCount > 0),
     entries,
   };
 }

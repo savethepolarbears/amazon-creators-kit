@@ -89,11 +89,12 @@ npm link
 | --- | --- |
 | `amz sites [--json]` | List configured site aliases, marketplaces, partner tags, and LwA regions |
 | `amz doctor [--site][--region][--json]` | Mint a live LwA OAuth token and run a minimal 1-item `SearchItems` eligibility probe |
-| `amz search <keywords> [--site][--index][--count][--page][--sort][--min-price][--max-price][--condition][--refresh][--json]` | `SearchItems` (1–10 items/page, `minPrice <= maxPrice` validated) |
+| `amz search <keywords> [--site][--index][--browse-node][--brand][--merchant][--count][--page][--sort][--min-price][--max-price][--min-rating][--min-saving][--delivery][--condition][--refresh][--json]` | `SearchItems` (1–10 items/page, `minPrice <= maxPrice` validated, optional category/brand/rating/delivery filters) |
 | `amz items <ASIN...> [--site][--condition][--refresh][--json]` | `GetItems`, auto-chunked 10/call, condition-isolated 23h cache |
-| `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]` | `GetVariations` with price spread & child ASINs |
+| `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]` | `GetVariations` with price spread (with page-item fallback) & child ASINs |
 | `amz nodes <browseNodeId...> [--site][--refresh][--json]` | `GetBrowseNodes`, auto-chunked 10/call, recursive `ancestor` ladder + `children` |
-| `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]` | Dead/OOS + wrong-marketplace/tag-mismatch audit; exits `2` on issues unless `--no-fail` |
+| `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--offline][--fail-on-warnings][--issues-only][--max-occurrences N][--refresh][--no-fail][--json]` | Dead/OOS + wrong-marketplace/tag-mismatch/shortlink audit (`--offline` runs zero-quota without credentials); exits `2` on issues unless `--no-fail` |
+| `amz cache:stats [--json]` | Report SQLite cache entry count and active LwA token count (read-only) |
 | `amz cache:purge [--expired-only] [--json]` | Purge cached responses across **all sites**. Use `--expired-only` to retain live rows. Site and target filters are rejected. Tokens and rate-limit state are preserved. |
 | `amz mcp` | Start the stdio MCP server |
 
@@ -108,13 +109,14 @@ npm link
 | Tool | Description |
 | --- | --- |
 | `amazon_list_sites` | Configured site aliases → marketplace, partner tag, and LwA credential region |
-| `amazon_search_items` | Search the catalog (`SearchItems`) with `offersV2` prices and `dealDetails` |
+| `amazon_doctor` | Mint a live LwA token and run a 1-item `SearchItems` eligibility probe + cache stats |
+| `amazon_search_items` | Search the catalog (`SearchItems`) with `offersV2` prices, `dealDetails`, and optional category/brand/rating/delivery filters |
 | `amazon_get_items` | Auto-batched ASIN lookup (1–100 ASINs, 10 per API call) |
 | `amazon_get_variations` | Child ASIN variations, dimensions, and price spread |
 | `amazon_get_browse_nodes` | Category metadata, recursive ancestor chains, and direct child nodes (1–100 IDs, auto-chunked) |
-| `amazon_audit_asins` | Audit explicit ASINs, `--asin-file` lists, and/or workspace files (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; `includeHealthy: false` by default) |
+| `amazon_audit_asins` | Audit explicit ASINs, `--asin-file` lists, and/or workspace files (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; supports `offline: true` and `includeHealthy: false` by default) |
 
-All six tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true`. Every catalog tool accepts `site`, `marketplace`, `partnerTag`, and `region`.
+All seven tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true`, and return both `structuredContent` and JSON text content. Every catalog tool accepts `site`, `marketplace`, `partnerTag`, and `region`.
 
 ---
 
@@ -128,7 +130,7 @@ Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and conf
 - `AMAZON_DEFAULT_SITE` — default alias when `--site` / `site` is omitted.
 - `AMAZON_STATE_DB_PATH` — optional override for the shared SQLite state file.
 - `AMAZON_AUDIT_ROOT` — optional directory root restricting MCP `amazon_audit_asins` file scanning (defaults to `process.cwd()`).
-- `AMAZON_ENV_FILE` / `AMAZON_SITES_FILE` — optional file paths for loading `.env` or sites JSON from outside the repository.
+- `AMAZON_ENV_FILE` / `AMAZON_SITES_FILE` — optional file paths for loading `.env` or sites JSON from outside the repository. When `AMAZON_ENV_FILE` is unset, `.env` is auto-discovered from `process.cwd()`, then the package root, then `~/.config/amazon-creators-kit/.env`.
 
 **Credential-region semantics:** Per Amazon's official docs, the regional LwA endpoint only selects *where your OAuth token is minted* — credentials work globally across marketplaces as long as you hold a valid Partner Tag and approved Creators API access for the target region.
 
@@ -137,6 +139,12 @@ Copy `.env.example` to `.env` (`chmod 600 .env`; `.env` is git-ignored) and conf
 ## Registering with Your Agent Host
 
 For a standalone plugin with two shared skills, run `npm run plugin:check` then `npm run plugin:pack`. Follow the [local plugin guide](PLUGIN.md) for installation, offline checks and regression review. Choose either a plugin or a direct MCP registration per client.
+
+In Claude Code (2.1.275+), install directly from the GitHub marketplace in one step:
+
+```text
+/plugin install amazon-creators-kit --marketplace savethepolarbears/amazon-creators-kit
+```
 
 Step-by-step, copy-pasteable configs for **Claude Code**, **Codex CLI / ChatGPT desktop**, **OpenCode**, **Google Antigravity**, and **Claude Desktop** live in **[docs/PROVIDERS.md](docs/PROVIDERS.md)** with ready-to-copy snippets under [`examples/`](examples/).
 

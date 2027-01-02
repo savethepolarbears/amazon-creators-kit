@@ -8,6 +8,8 @@ import { resolveStateDbPath } from "./config.js";
 
 // 23-hour hard ceiling keeps stored prices, availability, and image URLs inside Amazon's 24h limit
 export const CACHE_TTL_MS = 23 * 60 * 60 * 1000;
+// Shorter negative-cache window for 404/empty responses so transient catalog gaps clear quickly
+export const NOT_FOUND_CACHE_TTL_MS = 15 * 60 * 1000;
 // Refresh 1-hour LwA tokens 5 minutes early to tolerate clock skew across processes
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 
@@ -160,6 +162,14 @@ export class CreatorsSqliteStore {
     this.purgeExpiredCache();
   }
 
+  private rollbackQuietly(): void {
+    try {
+      this.db.exec("ROLLBACK;");
+    } catch {
+      // Ignore rollback errors if SQLite already ended the transaction
+    }
+  }
+
   private migrateLegacyOAuthTokensTable(): void {
     const columns = this.db.prepare("PRAGMA table_info(oauth_tokens)").all() as Array<{
       name: string;
@@ -186,7 +196,7 @@ export class CreatorsSqliteStore {
       `);
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }
@@ -229,7 +239,7 @@ export class CreatorsSqliteStore {
       this.stmtSaveToken.run(region, clientHash, accessToken, expiresAtMs, nowMs);
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
 
@@ -247,7 +257,7 @@ export class CreatorsSqliteStore {
       }
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }
@@ -272,7 +282,7 @@ export class CreatorsSqliteStore {
       this.stmtUpsertRateLimit.run(bucketKey, updatedNext);
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
 
@@ -289,7 +299,7 @@ export class CreatorsSqliteStore {
       this.stmtPenalizeRateLimit.run(bucketKey, targetMs);
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }
@@ -338,7 +348,7 @@ export class CreatorsSqliteStore {
       );
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }
@@ -350,7 +360,7 @@ export class CreatorsSqliteStore {
       this.db.exec("COMMIT;");
       return Number(res.changes);
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }
@@ -362,7 +372,7 @@ export class CreatorsSqliteStore {
       this.db.exec("COMMIT;");
       return Number(res.changes);
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      this.rollbackQuietly();
       throw err;
     }
   }

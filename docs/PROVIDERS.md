@@ -37,7 +37,7 @@ Project-scoped alternative (`.mcp.json` in your project root; teammates get prom
 
 Verify in-session with `/mcp`. Remove with `claude mcp remove amazon-creators`.
 
-## Muse / ChatGPT desktop app
+## Codex CLI / ChatGPT desktop app
 
 Docs: <https://developers.openai.com/codex/mcp/> — Codex stores MCP servers in `~/.codex/config.toml` (shared by CLI, desktop app, and IDE extension), or per-project `.codex/config.toml` for trusted projects. STDIO servers use `[mcp_servers.<name>]` with `command`, `args`, `env`, and `env_vars` (forward from Codex's own environment — preferred for secrets).
 

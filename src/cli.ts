@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import * as z from "zod/v4";
 import { runAsinAudit } from "./core/auditor.js";
-import { loadConfiguredSites, resolveStateDbPath, resolveTargetSite } from "./core/config.js";
+import {
+  loadConfiguredSites,
+  resolveStateDbPath,
+  resolveTargetSite,
+  resolveTargetSiteConfig,
+} from "./core/config.js";
 import type { NormalizedCatalogItem } from "./core/creators-client.js";
 import { AmazonCreatorsClient } from "./core/creators-client.js";
 import {
@@ -18,16 +21,7 @@ import {
 } from "./core/schemas.js";
 import { CreatorsSqliteStore } from "./core/sqlite-store.js";
 import { startMcpStdioServer } from "./mcp-server.js";
-
-function readPackageVersion(): string {
-  try {
-    const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), "../package.json");
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
-    return pkg.version ?? "1.0.0";
-  } catch {
-    return "1.0.0";
-  }
-}
+import { readPackageVersion } from "./project-root.js";
 
 const VERSION = readPackageVersion();
 
@@ -35,12 +29,13 @@ const USAGE = `amazon-creators-kit (amz) v${VERSION} — Multi-Site Amazon Creat
 
 Usage:
   amz sites [--json]
-  amz search <keywords> [--site <alias>] [--index All] [--count 10] [--page 1] [--sort Relevance] [--min-price <cents>] [--max-price <cents>] [--condition Any] [--refresh] [--json]
+  amz search <keywords> [--site <alias>] [--index All] [--browse-node <id>] [--brand <name>] [--merchant All|Amazon] [--count 10] [--page 1] [--sort Relevance] [--min-price <cents>] [--max-price <cents>] [--min-rating 1-4] [--min-saving 1-99] [--delivery Prime,...] [--condition Any] [--refresh] [--json]
   amz items <ASIN...> [--site <alias>] [--condition Any] [--refresh] [--json]
   amz variations <ASIN> [--site <alias>] [--count 10] [--page 1] [--condition Any] [--refresh] [--json]
   amz nodes <browseNodeId...> [--site <alias>] [--refresh] [--json]
-  amz audit [--scan <file-or-dir>...] [--asin-file <path>...] [--asins <ASIN,ASIN>] [--site <alias>] [--allow-preorder] [--refresh] [--no-fail] [--json]
+  amz audit [--scan <file-or-dir>...] [--asin-file <path>...] [--asins <ASIN,ASIN>] [--site <alias>] [--allow-preorder] [--offline] [--fail-on-warnings] [--issues-only] [--max-occurrences 20] [--refresh] [--no-fail] [--json]
   amz doctor [--site <alias>] [--region NA|EU|FE] [--json]
+  amz cache:stats [--json]
   amz cache:purge [--expired-only] [--json]  (all sites, no target flags)
   amz mcp
 
@@ -54,8 +49,67 @@ Global Target Flags:
   --version, -v       Print version and exit
   --help, -h          Print this help message
 
-Exit codes: 0 ok | 1 error | 2 audit found dead/OOS ASINs (unless --no-fail)
+Exit codes: 0 ok | 1 error | 2 audit found issues (unless --no-fail)
 `;
+
+const TARGET_OPTIONS = ["site", "marketplace", "partner-tag", "region", "json"] as const;
+
+const SUBCOMMAND_ALLOWED_OPTIONS: Record<string, ReadonlySet<string>> = {
+  mcp: new Set([]),
+  sites: new Set(["json"]),
+  "cache:stats": new Set(["json"]),
+  "cache:purge": new Set(["expired-only", "json"]),
+  doctor: new Set([...TARGET_OPTIONS]),
+  search: new Set([
+    ...TARGET_OPTIONS,
+    "index",
+    "browse-node",
+    "brand",
+    "merchant",
+    "count",
+    "page",
+    "sort",
+    "min-price",
+    "max-price",
+    "min-rating",
+    "min-saving",
+    "delivery",
+    "condition",
+    "refresh",
+  ]),
+  items: new Set([...TARGET_OPTIONS, "condition", "refresh"]),
+  variations: new Set([...TARGET_OPTIONS, "count", "page", "condition", "refresh"]),
+  nodes: new Set([...TARGET_OPTIONS, "refresh"]),
+  audit: new Set([
+    ...TARGET_OPTIONS,
+    "scan",
+    "asin-file",
+    "asins",
+    "allow-preorder",
+    "offline",
+    "fail-on-warnings",
+    "issues-only",
+    "max-occurrences",
+    "no-fail",
+    "refresh",
+  ]),
+};
+
+function assertAllowedOptions(
+  subcommand: string,
+  tokens: ReadonlyArray<{ kind: string; name?: string }>,
+  allowed: ReadonlySet<string>
+): void {
+  const unsupported = tokens
+    .filter((token) => token.kind === "option" && token.name && !allowed.has(token.name))
+    .map((token) => `--${token.name}`);
+  if (unsupported.length > 0) {
+    const unique = Array.from(new Set(unsupported));
+    throw new Error(
+      `Unsupported option(s) for '${subcommand}': ${unique.join(", ")}. Run 'amz --help' for usage.`
+    );
+  }
+}
 
 function parseStrictIntFlag(flagName: string, raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
@@ -96,12 +150,18 @@ function printItemSummary(items: ReadonlyArray<NormalizedCatalogItem>): void {
     return;
   }
   for (const item of items) {
-    const priceLabel = item.price?.displayAmount ?? "N/A";
+    const priceLabel = item.violatesMAP
+      ? "MAP"
+      : (item.price?.displayAmount ?? "N/A");
     const stockLabel = item.availability.type ?? "UNKNOWN";
     const cacheTag = item.fromCache ? "cache" : "live";
-    const dealTag = item.deal?.badge ? ` {${item.deal.badge}}` : "";
+    const dealLabel = item.deal?.badge ?? item.deal?.accessType ?? null;
+    const dealTag = dealLabel ? ` {${dealLabel}}` : "";
+    const stdTag = item.standardPrice?.displayAmount
+      ? ` (std: ${item.standardPrice.displayAmount})`
+      : "";
     console.log(
-      `${item.asin} | ${priceLabel.padEnd(10)} | ${stockLabel.padEnd(15)} | [${cacheTag}]${dealTag} ${item.title ?? "(Untitled)"}`
+      `${item.asin} | ${priceLabel.padEnd(10)} | ${stockLabel.padEnd(15)} | [${cacheTag}]${dealTag}${stdTag} ${item.title ?? "(Untitled)"}`
     );
     console.log(`  URL: ${item.detailPageURL}`);
     console.log(`  Disclosure: ${item.priceTimestampLabel}`);
@@ -121,16 +181,26 @@ async function runCli(): Promise<void> {
       "partner-tag": { type: "string" },
       region: { type: "string" },
       index: { type: "string" },
+      "browse-node": { type: "string" },
+      brand: { type: "string" },
+      merchant: { type: "string" },
       count: { type: "string", short: "c" },
       page: { type: "string", short: "p" },
       sort: { type: "string" },
       "min-price": { type: "string" },
       "max-price": { type: "string" },
+      "min-rating": { type: "string" },
+      "min-saving": { type: "string" },
+      delivery: { type: "string", multiple: true },
       condition: { type: "string" },
       scan: { type: "string", multiple: true },
       "asin-file": { type: "string", multiple: true },
       asins: { type: "string" },
       "allow-preorder": { type: "boolean", default: false },
+      offline: { type: "boolean", default: false },
+      "fail-on-warnings": { type: "boolean", default: false },
+      "issues-only": { type: "boolean", default: false },
+      "max-occurrences": { type: "string" },
       "no-fail": { type: "boolean", default: false },
       "expired-only": { type: "boolean", default: false },
       refresh: { type: "boolean", short: "r", default: false },
@@ -150,26 +220,9 @@ async function runCli(): Promise<void> {
     return;
   }
 
-  if (subcommand === "mcp") {
-    startMcpStdioServer();
-    return;
-  }
-
-  if (subcommand === "sites") {
-    const sites = Array.from(loadConfiguredSites().values());
-    if (values.json) {
-      console.log(JSON.stringify({ defaultSite: process.env.AMAZON_DEFAULT_SITE ?? null, sites }, null, 2));
-      return;
-    }
-    if (sites.length === 0) {
-      console.log("No sites configured. Set AMAZON_SITES_JSON in .env.");
-      return;
-    }
-    for (const s of sites) {
-      const def = s.alias === process.env.AMAZON_DEFAULT_SITE ? " (default)" : "";
-      console.log(`${s.alias}${def} -> ${s.marketplace} | tag=${s.partnerTag} | LwA=${s.region}`);
-    }
-    return;
+  const allowedForSubcommand = SUBCOMMAND_ALLOWED_OPTIONS[subcommand];
+  if (!allowedForSubcommand) {
+    throw new Error(`Unknown subcommand '${subcommand}'. Run 'amz --help' for usage.`);
   }
 
   if (subcommand === "cache:purge") {
@@ -205,13 +258,135 @@ async function runCli(): Promise<void> {
     }
   }
 
-  if (!["doctor", "search", "items", "variations", "nodes", "audit"].includes(subcommand)) {
-    throw new Error(`Unknown subcommand '${subcommand}'. Run 'amz --help' for usage.`);
+  assertAllowedOptions(subcommand, tokens, allowedForSubcommand);
+
+  if (subcommand === "mcp") {
+    if (positionals.length !== 1) {
+      throw new Error("Usage: amz mcp");
+    }
+    startMcpStdioServer();
+    return;
+  }
+
+  if (subcommand === "sites") {
+    if (positionals.length !== 1) {
+      throw new Error("Usage: amz sites [--json]");
+    }
+    const sites = Array.from(loadConfiguredSites().values());
+    if (values.json) {
+      console.log(JSON.stringify({ defaultSite: process.env.AMAZON_DEFAULT_SITE ?? null, sites }, null, 2));
+      return;
+    }
+    if (sites.length === 0) {
+      console.log("No sites configured. Set AMAZON_SITES_JSON in .env.");
+      return;
+    }
+    for (const s of sites) {
+      const def = s.alias === process.env.AMAZON_DEFAULT_SITE ? " (default)" : "";
+      console.log(`${s.alias}${def} -> ${s.marketplace} | tag=${s.partnerTag} | LwA=${s.region}`);
+    }
+    return;
+  }
+
+  if (subcommand === "cache:stats") {
+    if (positionals.length !== 1) {
+      throw new Error("Usage: amz cache:stats [--json]");
+    }
+    const dbPath = resolveStateDbPath();
+    if (!existsSync(dbPath)) {
+      const payload = {
+        dbPath,
+        exists: false,
+        totalEntries: 0,
+        expiredEntries: 0,
+        activeTokens: 0,
+      };
+      if (values.json) {
+        console.log(JSON.stringify(payload, null, 2));
+      } else {
+        console.log(`State DB does not exist yet (${dbPath}). Cached entries: 0 | Active LwA tokens: 0.`);
+      }
+      return;
+    }
+    const store = new CreatorsSqliteStore(dbPath);
+    try {
+      const stats = store.getCacheStats();
+      const payload = { dbPath, exists: true, ...stats };
+      if (values.json) {
+        console.log(JSON.stringify(payload, null, 2));
+      } else {
+        console.log(
+          `State DB: ${dbPath} | Cached entries: ${stats.totalEntries} (expired: ${stats.expiredEntries}) | Active LwA tokens: ${stats.activeTokens}.`
+        );
+      }
+      return;
+    } finally {
+      store.close();
+    }
   }
 
   const parsedRegion = values.region
     ? parseOrThrow(RegionSchema, values.region.trim().toUpperCase())
     : undefined;
+
+  if (subcommand === "audit" && values.offline) {
+    const explicitAsins = [
+      ...positionals.slice(1),
+      ...(values.asins ? values.asins.split(",") : []),
+    ]
+      .map((a) => a.trim())
+      .filter(Boolean);
+
+    const scanPaths = values.scan ?? [];
+    const asinFiles = values["asin-file"] ?? [];
+    if (explicitAsins.length === 0 && scanPaths.length === 0 && asinFiles.length === 0) {
+      throw new Error(
+        "Provide --scan <path>, --asin-file <path>, and/or ASINs via --asins or positional arguments."
+      );
+    }
+
+    const validated = parseOrThrow(AuditInputSchema, {
+      site: values.site,
+      marketplace: values.marketplace,
+      partnerTag: values["partner-tag"],
+      region: parsedRegion,
+      asins: explicitAsins.length > 0 ? explicitAsins : undefined,
+      scanPaths: scanPaths.length > 0 ? scanPaths : undefined,
+      asinFiles: asinFiles.length > 0 ? asinFiles : undefined,
+      allowPreorder: values["allow-preorder"],
+      offline: true,
+      failOnWarnings: values["fail-on-warnings"],
+      includeHealthy: !values["issues-only"],
+      maxOccurrencesPerAsin: parseStrictIntFlag("max-occurrences", values["max-occurrences"]) ?? 20,
+      refresh: values.refresh,
+    });
+
+    const target = resolveTargetSiteConfig({
+      site: values.site,
+      marketplace: values.marketplace,
+      partnerTag: values["partner-tag"],
+      region: parsedRegion,
+    });
+
+    const report = await runAsinAudit({
+      target,
+      explicitAsins: validated.asins,
+      scanPaths: validated.scanPaths,
+      asinFiles: validated.asinFiles,
+      allowPreorder: validated.allowPreorder,
+      offline: true,
+      failOnWarnings: validated.failOnWarnings,
+      includeHealthy: validated.includeHealthy,
+      maxOccurrencesPerAsin: validated.maxOccurrencesPerAsin,
+      refresh: false,
+    });
+
+    printAuditReport(report, values.json);
+    if (report.hasIssues && !values["no-fail"]) {
+      process.exitCode = 2;
+    }
+    return;
+  }
 
   const store = new CreatorsSqliteStore();
   try {
@@ -224,6 +399,9 @@ async function runCli(): Promise<void> {
     });
 
     if (subcommand === "doctor") {
+      if (positionals.length !== 1) {
+        throw new Error("Usage: amz doctor [--site <alias>] [--region NA|EU|FE] [--json]");
+      }
       const res = await client.runDoctorCheck(target);
       const stats = store.getCacheStats();
       const output = {
@@ -257,6 +435,11 @@ async function runCli(): Promise<void> {
 
     if (subcommand === "search") {
       const keywords = positionals.slice(1).join(" ").trim();
+      const rawDelivery = (values.delivery ?? [])
+        .flatMap((token) => token.split(","))
+        .map((s) => s.trim())
+        .filter(Boolean);
+
       const validated = parseOrThrow(SearchInputSchema, {
         site: values.site,
         marketplace: values.marketplace,
@@ -264,11 +447,17 @@ async function runCli(): Promise<void> {
         region: parsedRegion,
         keywords,
         searchIndex: values.index ?? "All",
+        browseNodeId: values["browse-node"],
+        brand: values.brand,
+        merchant: values.merchant,
         itemCount: parseStrictIntFlag("count", values.count) ?? 10,
         itemPage: parseStrictIntFlag("page", values.page) ?? 1,
         sortBy: values.sort,
         minPrice: parseStrictIntFlag("min-price", values["min-price"]),
         maxPrice: parseStrictIntFlag("max-price", values["max-price"]),
+        minReviewsRating: parseStrictIntFlag("min-rating", values["min-rating"]),
+        minSavingPercent: parseStrictIntFlag("min-saving", values["min-saving"]),
+        deliveryFlags: rawDelivery.length > 0 ? rawDelivery : undefined,
         condition: values.condition,
         refresh: values.refresh,
       });
@@ -277,11 +466,17 @@ async function runCli(): Promise<void> {
         target,
         keywords: validated.keywords,
         searchIndex: validated.searchIndex,
+        browseNodeId: validated.browseNodeId,
+        brand: validated.brand,
+        merchant: validated.merchant,
         itemCount: validated.itemCount,
         itemPage: validated.itemPage,
         sortBy: validated.sortBy,
         minPrice: validated.minPrice,
         maxPrice: validated.maxPrice,
+        minReviewsRating: validated.minReviewsRating,
+        minSavingPercent: validated.minSavingPercent,
+        deliveryFlags: validated.deliveryFlags,
         condition: validated.condition,
         refresh: validated.refresh,
       });
@@ -341,8 +536,8 @@ async function runCli(): Promise<void> {
 
     if (subcommand === "variations") {
       const asin = positionals[1]?.trim();
-      if (!asin) {
-        throw new Error("Provide a parent or child ASIN. Usage: amz variations B09B2SBHQK --site <alias>");
+      if (!asin || positionals.length > 2) {
+        throw new Error("Provide exactly one parent or child ASIN. Usage: amz variations B09B2SBHQK --site <alias>");
       }
 
       const validated = parseOrThrow(GetVariationsInputSchema, {
@@ -369,8 +564,9 @@ async function runCli(): Promise<void> {
       if (values.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
+        const spreadSuffix = res.priceSpreadSource === "page_items" ? " (page)" : "";
         console.log(
-          `ASIN: ${res.asin} | Total Variations: ${res.variationCount} | Dimensions: ${res.variationDimensions.join(", ") || "N/A"} | Spread: ${res.lowestPriceDisplay ?? "?"} - ${res.highestPriceDisplay ?? "?"}`
+          `ASIN: ${res.asin} | Total Variations: ${res.variationCount} | Dimensions: ${res.variationDimensions.join(", ") || "N/A"} | Spread: ${res.lowestPriceDisplay ?? "?"} - ${res.highestPriceDisplay ?? "?"}${spreadSuffix}`
         );
         printItemSummary(res.items);
       }
@@ -446,7 +642,10 @@ async function runCli(): Promise<void> {
         scanPaths: scanPaths.length > 0 ? scanPaths : undefined,
         asinFiles: asinFiles.length > 0 ? asinFiles : undefined,
         allowPreorder: values["allow-preorder"],
-        includeHealthy: true,
+        offline: false,
+        failOnWarnings: values["fail-on-warnings"],
+        includeHealthy: !values["issues-only"],
+        maxOccurrencesPerAsin: parseStrictIntFlag("max-occurrences", values["max-occurrences"]) ?? 100,
         refresh: values.refresh,
       });
 
@@ -457,30 +656,14 @@ async function runCli(): Promise<void> {
         scanPaths: validated.scanPaths,
         asinFiles: validated.asinFiles,
         allowPreorder: validated.allowPreorder,
-        includeHealthy: true,
+        offline: false,
+        failOnWarnings: validated.failOnWarnings,
+        includeHealthy: validated.includeHealthy,
+        maxOccurrencesPerAsin: validated.maxOccurrencesPerAsin,
         refresh: validated.refresh,
       });
 
-      if (values.json) {
-        console.log(JSON.stringify(report, null, 2));
-      } else {
-        console.log(
-          `Audit [${report.site} / ${report.marketplace}] -> Total: ${report.totalUniqueAsins} | Healthy: ${report.healthyCount} | OOS: ${report.outOfStockCount} | Dead: ${report.deadCount} | Warnings: ${report.warningCount} (API batches: ${report.apiBatchesExecuted}, cache hits: ${report.cacheHits})`
-        );
-        for (const entry of report.entries) {
-          if (entry.status !== "HEALTHY") {
-            const loc =
-              entry.occurrences.length > 0
-                ? ` @ ${entry.occurrences.map((o) => `${o.file}:${o.line}`).join(", ")}`
-                : "";
-            console.log(`[${entry.status}] ${entry.asin} — ${entry.reason}${loc}`);
-          }
-          for (const warn of entry.warnings) {
-            const wLoc = warn.file ? ` @ ${warn.file}:${warn.line}` : "";
-            console.log(`[WARN:${warn.code}] ${entry.asin} — ${warn.message}${wLoc}`);
-          }
-        }
-      }
+      printAuditReport(report, values.json);
 
       if (report.hasIssues && !values["no-fail"]) {
         process.exitCode = 2;
@@ -488,6 +671,40 @@ async function runCli(): Promise<void> {
     }
   } finally {
     store.close();
+  }
+}
+
+function printAuditReport(
+  report: Awaited<ReturnType<typeof runAsinAudit>>,
+  asJson: boolean
+): void {
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  const modeSuffix = report.offline ? " [offline]" : "";
+  const shortlinkSuffix =
+    report.unverifiedShortLinkCount > 0
+      ? ` | Shortlinks: ${report.unverifiedShortLinkCount}`
+      : "";
+  console.log(
+    `Audit [${report.site} / ${report.marketplace}]${modeSuffix} -> Total: ${report.totalUniqueAsins} | Healthy: ${report.healthyCount} | OOS: ${report.outOfStockCount} | Dead: ${report.deadCount} | Unchecked: ${report.uncheckedCount} | Warnings: ${report.warningCount}${shortlinkSuffix} (API batches: ${report.apiBatchesExecuted}, cache hits: ${report.cacheHits})`
+  );
+  for (const entry of report.entries) {
+    if (entry.status !== "HEALTHY" && entry.status !== "UNCHECKED") {
+      const loc =
+        entry.occurrences.length > 0
+          ? ` @ ${entry.occurrences.map((o) => `${o.file}:${o.line}`).join(", ")}`
+          : "";
+      console.log(`[${entry.status}] ${entry.asin} — ${entry.reason}${loc}`);
+    }
+    for (const warn of entry.warnings) {
+      const wLoc = warn.file ? ` @ ${warn.file}:${warn.line}` : "";
+      console.log(`[WARN:${warn.code}] ${entry.asin} — ${warn.message}${wLoc}`);
+    }
+  }
+  for (const link of report.unverifiedShortLinks) {
+    console.log(`[SHORTLINK] ${link.url} @ ${link.file}:${link.line}`);
   }
 }
 

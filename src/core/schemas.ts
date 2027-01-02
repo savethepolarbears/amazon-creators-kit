@@ -22,6 +22,15 @@ export const SortBySchema = z.enum([
   "Price:LowToHigh",
 ]);
 
+export const MerchantSchema = z.enum(["All", "Amazon"]);
+
+export const DeliveryFlagSchema = z.enum([
+  "AmazonGlobal",
+  "FreeShipping",
+  "FulfilledByAmazon",
+  "Prime",
+]);
+
 export const AsinSchema = z
   .string()
   .trim()
@@ -61,6 +70,10 @@ export const SiteTargetFields = {
   ),
 };
 
+export const DoctorInputSchema = z.object({
+  ...SiteTargetFields,
+});
+
 export const SearchInputSchema = z
   .object({
     ...SiteTargetFields,
@@ -71,6 +84,11 @@ export const SearchInputSchema = z
       .min(1)
       .default("All")
       .describe("Amazon department searchIndex (defaults to All)"),
+    browseNodeId: BrowseNodeIdSchema.optional().describe(
+      "Optional positive numeric Amazon browseNodeId to narrow search results to a category"
+    ),
+    brand: z.string().trim().min(1).optional().describe("Optional brand name filter"),
+    merchant: MerchantSchema.optional().describe("Optional merchant filter ('All' or 'Amazon')"),
     itemCount: z.number().int().min(1).max(10).default(10).describe("Items per page (1-10)"),
     itemPage: z.number().int().min(1).max(10).default(1).describe("Result page (1-10)"),
     sortBy: SortBySchema.optional().describe("Result sort order"),
@@ -86,6 +104,26 @@ export const SearchInputSchema = z
       .positive()
       .optional()
       .describe("Maximum price in lowest currency denomination (e.g. cents: 10000 = $100.00)"),
+    minReviewsRating: z
+      .number()
+      .int()
+      .min(1)
+      .max(4)
+      .optional()
+      .describe("Minimum customer review rating (1-4 stars)"),
+    minSavingPercent: z
+      .number()
+      .int()
+      .min(1)
+      .max(99)
+      .optional()
+      .describe("Minimum savings percentage (1-99)"),
+    deliveryFlags: z
+      .array(DeliveryFlagSchema)
+      .min(1)
+      .max(4)
+      .optional()
+      .describe("Optional shipping/fulfillment filters (e.g. ['Prime', 'FreeShipping'])"),
     condition: ConditionSchema.optional(),
     refresh: z.boolean().default(false).describe("Bypass 23-hour SQLite cache and force live API call"),
   })
@@ -144,6 +182,16 @@ export const AuditInputSchema = z.object({
     .optional()
     .describe("Optional plain-text files containing one ASIN/ISBN-10 per line or delimiter"),
   allowPreorder: z.boolean().default(false).describe("Treat PREORDER items as HEALTHY"),
+  offline: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Skip live Creators API catalog lookups and check link marketplaces, partner tags, and shortlinks locally without credentials or API quota"
+    ),
+  failOnWarnings: z
+    .boolean()
+    .default(false)
+    .describe("Treat monetization warnings (WRONG_MARKETPLACE, MISSING_TAG, TAG_MISMATCH, NON_BUY_BOX_ONLY) as audit issues"),
   includeHealthy: z
     .boolean()
     .default(false)
@@ -161,3 +209,5 @@ export const AuditInputSchema = z.object({
 export type CreatorsRegion = z.infer<typeof RegionSchema>;
 export type ItemCondition = z.infer<typeof ConditionSchema>;
 export type SearchSortBy = z.infer<typeof SortBySchema>;
+export type SearchMerchant = z.infer<typeof MerchantSchema>;
+export type SearchDeliveryFlag = z.infer<typeof DeliveryFlagSchema>;

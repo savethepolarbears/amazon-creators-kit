@@ -1,8 +1,10 @@
 // Print a snippet for local stdio clients. No config files or credentials are touched.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-const root = import.meta.dirname;
+const root = existsSync(join(import.meta.dirname, "mcp.json"))
+  ? import.meta.dirname
+  : resolve(import.meta.dirname, "..");
 const { mcpServers } = JSON.parse(readFileSync(join(root, "mcp.json"), "utf8"));
 const [name] = Object.keys(mcpServers);
 const args = mcpServers[name].args.map(arg => arg.replace("${PLUGIN_ROOT}", () => root));

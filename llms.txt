@@ -18,7 +18,8 @@
 - `amz items <ASIN...> [--site][--condition][--refresh][--json]`
 - `amz variations <ASIN> [--site][--count][--page][--condition][--refresh][--json]`
 - `amz nodes <browseNodeId...> [--site][--refresh][--json]`
-- `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--refresh][--no-fail][--json]`
+- `amz audit [--scan path...][--asin-file path...][--asins list][--site][--allow-preorder][--offline][--fail-on-warnings][--issues-only][--refresh][--no-fail][--json]`
+- `amz cache:stats [--json]`
 - `amz cache:purge [--expired-only][--json]`
 - `amz mcp` — Start the stdio MCP server.
 
@@ -27,11 +28,12 @@
 All tools declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true`.
 
 - `amazon_list_sites`
+- `amazon_doctor`
 - `amazon_search_items`
 - `amazon_get_items`
 - `amazon_get_variations`
 - `amazon_get_browse_nodes`
-- `amazon_audit_asins` (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; `includeHealthy: false` by default)
+- `amazon_audit_asins` (jailed to `AMAZON_AUDIT_ROOT` / `cwd`; supports `offline: true`; `includeHealthy: false` by default)
 
 ## Documentation
 

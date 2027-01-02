@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,9 +32,25 @@ export function copySkills(source, output) {
 }
 
 // Build outside the source tree during checks so Node cannot resolve missing dependencies there.
-export async function pack(parent) {
+export async function pack(parent, options = {}) {
   mkdirSync(parent, { recursive: true });
-  const market = mkdtempSync(join(parent, name + "-"));
+  let market;
+  if (options.outDir) {
+    market = resolve(options.outDir);
+    if (options.clean && existsSync(market)) {
+      rmSync(market, { recursive: true, force: true });
+    }
+    mkdirSync(market, { recursive: true });
+  } else {
+    if (options.clean) {
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.startsWith(name + "-")) {
+          rmSync(join(parent, entry.name), { recursive: true, force: true });
+        }
+      }
+    }
+    market = mkdtempSync(join(parent, name + "-"));
+  }
   const relative = "./plugins/" + name;
   const output = join(market, relative);
   function write(file, value) {
@@ -50,7 +66,7 @@ export async function pack(parent) {
   // Positive list only. Never copy a checkout, environment file, cache or build tree.
   for (const file of ["plugin.json", "mcp.json", ".mcp.json", "mcp_config.json", "opencode.json",
     "gemini-extension.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json",
-    ".antigravity-plugin/plugin.json", "LICENSE"]) copy(file);
+    ".antigravity-plugin/plugin.json", "assets/icon.png", "LICENSE"]) copy(file);
   copy("PLUGIN.md", "README.md");
   copy("scripts/client-config.mjs", "client-config.mjs");
   copySkills(root, output);
@@ -81,11 +97,21 @@ export async function pack(parent) {
       category: plugin.extensions["com.openai"].interface.category }],
   });
   write(join(market, ".claude-plugin/marketplace.json"), {
-    name: name + "-plugins", owner: author, plugins: [{ name, source: relative, description, version }],
+    name: name + "-plugins",
+    description: "Plugin marketplace for amazon-creators-kit: multi-site Amazon Creators API v1 CLI, stdio MCP server, and affiliate ASIN auditing workflows.",
+    owner: author,
+    plugins: [{ name, source: relative, description, version }],
   });
   return output;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(await pack(join(root, "plugin-build")));
+  const args = process.argv.slice(2);
+  const clean = args.includes("--clean");
+  const outIdx = args.indexOf("--out");
+  const outDir = outIdx >= 0 ? args[outIdx + 1] : undefined;
+  if (outIdx >= 0 && !outDir) {
+    throw new Error("Provide a directory path after --out");
+  }
+  console.log(await pack(join(root, "plugin-build"), { clean, outDir }));
 }

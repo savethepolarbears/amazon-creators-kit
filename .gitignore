@@ -4,3 +4,5 @@ dist/
 *.sqlite*
 .DS_Store
 /plugin-build/
+.taskplane/
+.trigger-tree/

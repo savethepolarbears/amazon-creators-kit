@@ -1,16 +1,34 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { PROJECT_ROOT } from "../project-root.js";
 import * as z from "zod/v4";
+import { PROJECT_ROOT } from "../project-root.js";
 import { type CreatorsRegion, RegionSchema } from "./schemas.js";
 
 export type { CreatorsRegion };
 
-const ENV_PATH = process.env.AMAZON_ENV_FILE ?? resolve(PROJECT_ROOT, ".env");
+export function resolveEnvFilePath(cwd: string = process.cwd()): string | null {
+  const explicit = process.env.AMAZON_ENV_FILE?.trim();
+  if (explicit) {
+    const resolved = resolve(explicit);
+    return existsSync(resolved) ? resolved : null;
+  }
 
-if (existsSync(ENV_PATH)) {
-  process.loadEnvFile(ENV_PATH);
+  const candidates = [
+    resolve(cwd, ".env"),
+    resolve(PROJECT_ROOT, ".env"),
+    resolve(homedir(), ".config", "amazon-creators-kit", ".env"),
+  ];
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const LOADED_ENV_PATH = resolveEnvFilePath();
+if (LOADED_ENV_PATH) {
+  process.loadEnvFile(LOADED_ENV_PATH);
 }
 
 export type CredentialVersion = "3.1" | "3.2" | "3.3";
@@ -115,6 +133,13 @@ export interface ResolvedTargetSite extends SiteConfig {
   tpsLimit: number;
 }
 
+export interface TargetSiteOptions {
+  site?: string;
+  marketplace?: string;
+  partnerTag?: string;
+  region?: CreatorsRegion;
+}
+
 export function resolveStateDbPath(): string {
   const explicit = process.env.AMAZON_STATE_DB_PATH?.trim();
   if (explicit) return resolve(explicit);
@@ -130,9 +155,19 @@ export function loadConfiguredSites(): Map<string, SiteConfig> {
   const sites = new Map<string, SiteConfig>();
 
   const sitesFile = process.env.AMAZON_SITES_FILE?.trim();
-  const rawJson = sitesFile
-    ? readFileSync(resolve(sitesFile), "utf8")
-    : process.env.AMAZON_SITES_JSON?.trim();
+  let rawJson: string | undefined;
+  if (sitesFile) {
+    const resolvedSitesFile = resolve(sitesFile);
+    try {
+      rawJson = readFileSync(resolvedSitesFile, "utf8");
+    } catch (err) {
+      throw new Error(
+        `Failed to read AMAZON_SITES_FILE '${resolvedSitesFile}': ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  } else {
+    rawJson = process.env.AMAZON_SITES_JSON?.trim();
+  }
 
   if (rawJson) {
     let parsedJson: unknown;
@@ -161,8 +196,11 @@ export function loadConfiguredSites(): Map<string, SiteConfig> {
   const singleTag = process.env.AMAZON_PARTNER_TAG?.trim();
   if (rawSingleMarketplace && singleTag && !sites.has("default")) {
     const singleMarketplace = normalizeMarketplace(rawSingleMarketplace);
-    const region = MARKETPLACE_TO_REGION[singleMarketplace];
-    if (!region) {
+    const rawSingleRegion = process.env.AMAZON_CREDENTIAL_REGION?.trim().toUpperCase();
+    const region = rawSingleRegion
+      ? RegionSchema.parse(rawSingleRegion)
+      : MARKETPLACE_TO_REGION[singleMarketplace];
+    if (!region || !(singleMarketplace in MARKETPLACE_TO_REGION)) {
       throw new Error(`Unsupported AMAZON_MARKETPLACE '${rawSingleMarketplace}'.`);
     }
     sites.set("default", {
@@ -208,12 +246,11 @@ function resolveRegionCredentials(region: CreatorsRegion): {
   return { clientId, clientSecret, tpsLimit };
 }
 
-export function resolveTargetSite(options: {
-  site?: string;
-  marketplace?: string;
-  partnerTag?: string;
-  region?: CreatorsRegion;
-}): ResolvedTargetSite {
+/**
+ * Resolves target site metadata (alias, marketplace, partnerTag, region) without
+ * requiring LwA OAuth credentials—ideal for offline link/tag audits.
+ */
+export function resolveTargetSiteConfig(options: TargetSiteOptions): SiteConfig {
   const configured = loadConfiguredSites();
   const overrideMarketplace = options.marketplace?.trim()
     ? normalizeMarketplace(options.marketplace)
@@ -224,58 +261,59 @@ export function resolveTargetSite(options: {
     throw new Error(`Unsupported Amazon marketplace '${options.marketplace}'.`);
   }
 
-  let baseSite: SiteConfig | undefined;
-
   if (overrideMarketplace && overridePartnerTag) {
     const region = options.region ?? MARKETPLACE_TO_REGION[overrideMarketplace];
     if (!region) {
       throw new Error(`Unsupported Amazon marketplace '${overrideMarketplace}'.`);
     }
-    baseSite = {
+    return {
       alias: options.site?.trim() || "custom",
       marketplace: overrideMarketplace,
       partnerTag: overridePartnerTag,
       region,
     };
-  } else {
-    const targetAlias =
-      options.site?.trim() ||
-      process.env.AMAZON_DEFAULT_SITE?.trim() ||
-      (configured.size === 1 ? Array.from(configured.keys())[0] : undefined);
-
-    if (!targetAlias) {
-      if (overrideMarketplace || overridePartnerTag) {
-        const missing = overrideMarketplace ? "--partner-tag (partnerTag)" : "--marketplace (marketplace)";
-        throw new Error(
-          `Partial override requires a base --site / AMAZON_DEFAULT_SITE or both marketplace and partnerTag (missing ${missing}).`
-        );
-      }
-      throw new Error(
-        "No target site specified. Pass --site (or site parameter), set AMAZON_DEFAULT_SITE, or pass both marketplace and partnerTag."
-      );
-    }
-
-    const foundSite = configured.get(targetAlias);
-    if (!foundSite) {
-      const known = Array.from(configured.keys()).join(", ") || "none";
-      throw new Error(`Unknown site alias '${targetAlias}'. Configured sites: ${known}.`);
-    }
-
-    const effectiveMarketplace = overrideMarketplace ?? foundSite.marketplace;
-    const effectivePartnerTag = overridePartnerTag ?? foundSite.partnerTag;
-    const effectiveRegion =
-      options.region ??
-      (overrideMarketplace ? MARKETPLACE_TO_REGION[overrideMarketplace] : undefined) ??
-      foundSite.region;
-
-    baseSite = {
-      alias: foundSite.alias,
-      marketplace: effectiveMarketplace,
-      partnerTag: effectivePartnerTag,
-      region: effectiveRegion,
-    };
   }
 
+  const targetAlias =
+    options.site?.trim() ||
+    process.env.AMAZON_DEFAULT_SITE?.trim() ||
+    (configured.size === 1 ? Array.from(configured.keys())[0] : undefined);
+
+  if (!targetAlias) {
+    if (overrideMarketplace || overridePartnerTag) {
+      const missing = overrideMarketplace ? "--partner-tag (partnerTag)" : "--marketplace (marketplace)";
+      throw new Error(
+        `Partial override requires a base --site / AMAZON_DEFAULT_SITE or both marketplace and partnerTag (missing ${missing}).`
+      );
+    }
+    throw new Error(
+      "No target site specified. Pass --site (or site parameter), set AMAZON_DEFAULT_SITE, or pass both marketplace and partnerTag."
+    );
+  }
+
+  const foundSite = configured.get(targetAlias);
+  if (!foundSite) {
+    const known = Array.from(configured.keys()).join(", ") || "none";
+    throw new Error(`Unknown site alias '${targetAlias}'. Configured sites: ${known}.`);
+  }
+
+  const effectiveMarketplace = overrideMarketplace ?? foundSite.marketplace;
+  const effectivePartnerTag = overridePartnerTag ?? foundSite.partnerTag;
+  const effectiveRegion =
+    options.region ??
+    (overrideMarketplace ? MARKETPLACE_TO_REGION[overrideMarketplace] : undefined) ??
+    foundSite.region;
+
+  return {
+    alias: foundSite.alias,
+    marketplace: effectiveMarketplace,
+    partnerTag: effectivePartnerTag,
+    region: effectiveRegion,
+  };
+}
+
+export function resolveTargetSite(options: TargetSiteOptions): ResolvedTargetSite {
+  const baseSite = resolveTargetSiteConfig(options);
   const authSpec = REGION_AUTH_SPECS[baseSite.region];
   const creds = resolveRegionCredentials(baseSite.region);
 

@@ -23,6 +23,7 @@
   },
   "files": [
     "dist",
+    "assets/icon.png",
     "examples",
     "docs",
     "server.json",

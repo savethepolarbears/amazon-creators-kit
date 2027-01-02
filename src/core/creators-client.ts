@@ -1,8 +1,20 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ResolvedTargetSite } from "./config.js";
-import { ASIN_REGEX, BROWSE_NODE_ID_REGEX, type ItemCondition, type SearchSortBy } from "./schemas.js";
-import { CACHE_TTL_MS, CreatorsSqliteStore, hashClientId } from "./sqlite-store.js";
+import {
+  ASIN_REGEX,
+  BROWSE_NODE_ID_REGEX,
+  type ItemCondition,
+  type SearchDeliveryFlag,
+  type SearchMerchant,
+  type SearchSortBy,
+} from "./schemas.js";
+import {
+  CACHE_TTL_MS,
+  CreatorsSqliteStore,
+  hashClientId,
+  NOT_FOUND_CACHE_TTL_MS,
+} from "./sqlite-store.js";
 
 export { ASIN_REGEX, BROWSE_NODE_ID_REGEX };
 
@@ -74,7 +86,14 @@ export interface NormalizedCatalogItem {
     savingsDisplayAmount: string | null;
     savingBasisDisplayAmount: string | null;
     savingBasisType: string | null;
+    savingBasisTypeLabel: string | null;
   } | null;
+  standardPrice: {
+    amount: number | null;
+    currency: string | null;
+    displayAmount: string | null;
+  } | null;
+  violatesMAP: boolean;
   deal: NormalizedDealDetails | null;
   availability: {
     type: string | null;
@@ -137,6 +156,7 @@ export interface GetVariationsResult {
   variationDimensionDetails: VariationDimensionDetail[];
   lowestPriceDisplay: string | null;
   highestPriceDisplay: string | null;
+  priceSpreadSource: "summary" | "page_items" | null;
   fromCache: boolean;
   items: NormalizedCatalogItem[];
 }
@@ -203,8 +223,9 @@ interface RawDealDetails {
 
 interface RawOfferListingV2 {
   isBuyBoxWinner?: boolean;
+  violatesMAP?: boolean;
   condition?: { value?: string };
-  merchantInfo?: { name?: string };
+  merchantInfo?: { id?: string; name?: string };
   availability?: {
     type?: string;
     message?: string;
@@ -219,6 +240,7 @@ interface RawOfferListingV2 {
     savingBasis?: {
       money?: RawMoney;
       savingBasisType?: string;
+      savingBasisTypeLabel?: string;
     };
   };
 }
@@ -380,6 +402,35 @@ function normalizeCatalogItem(
   const savingBasis = primaryListing?.price?.savingBasis;
   const availType = primaryListing?.availability?.type ?? null;
   const inStock = availType === "IN_STOCK" || availType === "IN_STOCK_SCARCE";
+  const deal = normalizeDealDetails(primaryListing?.dealDetails);
+
+  // When the featured Buy Box listing is PRIME_EXCLUSIVE, surface the non-Prime
+  // standard offer price if another listing is present in offersV2.
+  let standardPrice: NormalizedCatalogItem["standardPrice"] = null;
+  if (deal?.accessType === "PRIME_EXCLUSIVE") {
+    const nonPrimeListing =
+      listings.find(
+        (l) =>
+          l !== primaryListing &&
+          l.dealDetails?.accessType !== "PRIME_EXCLUSIVE" &&
+          l.condition?.value?.toLowerCase() === "new" &&
+          l.price?.money
+      ) ??
+      listings.find(
+        (l) =>
+          l !== primaryListing &&
+          l.dealDetails?.accessType !== "PRIME_EXCLUSIVE" &&
+          l.price?.money
+      );
+    const stdMoney = nonPrimeListing?.price?.money;
+    if (stdMoney) {
+      standardPrice = {
+        amount: typeof stdMoney.amount === "number" ? stdMoney.amount : null,
+        currency: stdMoney.currency ?? null,
+        displayAmount: stdMoney.displayAmount ?? null,
+      };
+    }
+  }
 
   // Preserve Amazon's attributed detailPageURL untouched whenever returned
   const detailPageURL =
@@ -412,9 +463,12 @@ function normalizeCatalogItem(
           savingsDisplayAmount: savings?.money?.displayAmount ?? null,
           savingBasisDisplayAmount: savingBasis?.money?.displayAmount ?? null,
           savingBasisType: savingBasis?.savingBasisType ?? null,
+          savingBasisTypeLabel: savingBasis?.savingBasisTypeLabel ?? null,
         }
       : null,
-    deal: normalizeDealDetails(primaryListing?.dealDetails),
+    standardPrice,
+    violatesMAP: primaryListing?.violatesMAP === true,
+    deal,
     availability: {
       type: availType,
       message: primaryListing?.availability?.message ?? null,
@@ -522,6 +576,7 @@ function isRetryableNetworkError(err: unknown): boolean {
 
 export class AmazonCreatorsClient {
   private readonly retryDelayMultiplier: number;
+  private readonly inFlightTokens = new Map<string, Promise<string>>();
 
   constructor(
     private readonly store: CreatorsSqliteStore,
@@ -569,45 +624,92 @@ export class AmazonCreatorsClient {
       if (cached) return cached;
     }
 
-    const response = await this.fetchFn(target.tokenEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        grant_type: "client_credentials",
-        client_id: target.clientId,
-        client_secret: target.clientSecret,
-        scope: LWA_SCOPE,
-      }),
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-    });
+    const tokenFlightKey = `${target.region}:${hashClientId(target.clientId)}`;
+    if (!forceRefresh) {
+      const pending = this.inFlightTokens.get(tokenFlightKey);
+      if (pending) return pending;
+    }
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      throw new Error(
-        `LwA v${target.version} (${target.region}) OAuth token error HTTP ${response.status}: ${errText || response.statusText}`
+    const promise = this.fetchAccessTokenWithRetry(target);
+    this.inFlightTokens.set(tokenFlightKey, promise);
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlightTokens.get(tokenFlightKey) === promise) {
+        this.inFlightTokens.delete(tokenFlightKey);
+      }
+    }
+  }
+
+  private async fetchAccessTokenWithRetry(target: ResolvedTargetSite): Promise<string> {
+    const maxAttempts = 3;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let response: Response;
+      try {
+        response = await this.fetchFn(target.tokenEndpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            grant_type: "client_credentials",
+            client_id: target.clientId,
+            client_secret: target.clientSecret,
+            scope: LWA_SCOPE,
+          }),
+          signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+        });
+      } catch (err) {
+        if (isRetryableNetworkError(err) && attempt < maxAttempts - 1) {
+          const backoffMs = 1000 * (attempt + 1) + Math.floor(Math.random() * 300);
+          await this.sleepBackoff(backoffMs);
+          continue;
+        }
+        throw err;
+      }
+
+      if (response.status === 429 && attempt < maxAttempts - 1) {
+        const serverDelayMs = parseRetryAfterMs(response.headers.get("retry-after"));
+        const jitterMs = Math.floor(Math.random() * 400);
+        await this.sleepBackoff((serverDelayMs ?? 1500 * (attempt + 1)) + jitterMs);
+        continue;
+      }
+
+      if (response.status >= 500 && response.status <= 504 && attempt < maxAttempts - 1) {
+        const backoffMs = 1000 * (attempt + 1) + Math.floor(Math.random() * 400);
+        await this.sleepBackoff(backoffMs);
+        continue;
+      }
+
+      if (!response.ok) {
+        const errText = (await response.text().catch(() => "")).slice(0, 500);
+        throw new Error(
+          `LwA v${target.version} (${target.region}) OAuth token error HTTP ${response.status}: ${errText || response.statusText}`
+        );
+      }
+
+      const data = (await response.json()) as {
+        access_token?: string;
+        expires_in?: number;
+      };
+
+      if (!data.access_token) {
+        throw new Error(`LwA v${target.version} token endpoint omitted access_token.`);
+      }
+
+      this.store.saveToken(
+        target.region,
+        target.clientId,
+        data.access_token,
+        typeof data.expires_in === "number" ? data.expires_in : 3600
       );
+
+      return data.access_token;
     }
 
-    const data = (await response.json()) as {
-      access_token?: string;
-      expires_in?: number;
-    };
-
-    if (!data.access_token) {
-      throw new Error(`LwA v${target.version} token endpoint omitted access_token.`);
-    }
-
-    this.store.saveToken(
-      target.region,
-      target.clientId,
-      data.access_token,
-      typeof data.expires_in === "number" ? data.expires_in : 3600
-    );
-
-    return data.access_token;
+    throw new Error(`LwA v${target.version} (${target.region}) OAuth token fetch exhausted retry budget.`);
   }
 
   private async postCatalogOperation<TResponse>(
@@ -617,12 +719,14 @@ export class AmazonCreatorsClient {
   ): Promise<TResponse> {
     // Rate limits apply per Associates credential & marketplace, NOT per tracking partnerTag.
     const bucketKey = `${hashClientId(target.clientId)}:${target.marketplace}`;
-    let refreshedAfter401 = false;
+    let hasRefreshedAfter401 = false;
+    let forceTokenRefresh = false;
     const maxAttempts = 3;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await this.store.acquireRateLimitSlot(bucketKey, target.tpsLimit);
-      const token = await this.getAccessToken(target, refreshedAfter401);
+      const token = await this.getAccessToken(target, forceTokenRefresh);
+      forceTokenRefresh = false;
 
       let response: Response;
       try {
@@ -646,9 +750,10 @@ export class AmazonCreatorsClient {
         throw err;
       }
 
-      if (response.status === 401 && !refreshedAfter401) {
+      if (response.status === 401 && !hasRefreshedAfter401) {
         this.store.invalidateToken(target.region, target.clientId);
-        refreshedAfter401 = true;
+        hasRefreshedAfter401 = true;
+        forceTokenRefresh = true;
         continue;
       }
 
@@ -887,11 +992,17 @@ export class AmazonCreatorsClient {
     target: ResolvedTargetSite;
     keywords: string;
     searchIndex?: string;
+    browseNodeId?: string;
+    brand?: string;
+    merchant?: SearchMerchant;
     itemCount?: number;
     itemPage?: number;
     sortBy?: SearchSortBy;
     minPrice?: number;
     maxPrice?: number;
+    minReviewsRating?: number;
+    minSavingPercent?: number;
+    deliveryFlags?: ReadonlyArray<SearchDeliveryFlag>;
     condition?: ItemCondition;
     refresh?: boolean;
   }): Promise<SearchItemsResult> {
@@ -912,9 +1023,15 @@ export class AmazonCreatorsClient {
       partnerTag: params.target.partnerTag,
       resources: [...DEFAULT_ITEM_RESOURCES],
     };
+    if (params.browseNodeId) body.browseNodeId = params.browseNodeId.trim();
+    if (params.brand) body.brand = params.brand.trim();
+    if (params.merchant) body.merchant = params.merchant;
     if (params.sortBy) body.sortBy = params.sortBy;
     if (params.minPrice !== undefined) body.minPrice = params.minPrice;
     if (params.maxPrice !== undefined) body.maxPrice = params.maxPrice;
+    if (params.minReviewsRating !== undefined) body.minReviewsRating = params.minReviewsRating;
+    if (params.minSavingPercent !== undefined) body.minSavingPercent = params.minSavingPercent;
+    if (params.deliveryFlags?.length) body.deliveryFlags = [...params.deliveryFlags];
     if (params.condition) body.condition = params.condition;
 
     const queryKey = this.queryCacheKey("searchItems", params.target, body);
@@ -946,6 +1063,7 @@ export class AmazonCreatorsClient {
     }
 
     let response: RawSearchEnvelope;
+    let isNotFound = false;
     try {
       response = await this.postCatalogOperation<RawSearchEnvelope>(
         "searchItems",
@@ -954,6 +1072,7 @@ export class AmazonCreatorsClient {
       );
     } catch (err) {
       if (err instanceof CreatorsApiError && err.isNotFound) {
+        isNotFound = true;
         response = { searchResult: { totalResultCount: 0, items: [] } };
       } else {
         throw err;
@@ -968,6 +1087,7 @@ export class AmazonCreatorsClient {
       partnerTag: params.target.partnerTag,
       payload: response,
       fetchedAtMs,
+      ttlMs: isNotFound ? NOT_FOUND_CACHE_TTL_MS : CACHE_TTL_MS,
     });
 
     const rawItems = response.searchResult?.items ?? [];
@@ -1078,12 +1198,69 @@ export class AmazonCreatorsClient {
       return { names, details };
     };
 
+    const computePriceSpread = (
+      summary: NonNullable<RawVariationsEnvelope["variationsResult"]>["variationSummary"] | undefined,
+      items: ReadonlyArray<NormalizedCatalogItem>
+    ): {
+      lowestPriceDisplay: string | null;
+      highestPriceDisplay: string | null;
+      priceSpreadSource: "summary" | "page_items" | null;
+    } => {
+      const summaryLow =
+        summary?.price?.lowestPrice?.money?.displayAmount ??
+        summary?.price?.lowestPrice?.displayAmount ??
+        null;
+      const summaryHigh =
+        summary?.price?.highestPrice?.money?.displayAmount ??
+        summary?.price?.highestPrice?.displayAmount ??
+        null;
+      if (summaryLow !== null || summaryHigh !== null) {
+        return {
+          lowestPriceDisplay: summaryLow,
+          highestPriceDisplay: summaryHigh,
+          priceSpreadSource: "summary",
+        };
+      }
+
+      const priced = items.filter(
+        (item): item is NormalizedCatalogItem & {
+          price: { amount: number; currency: string | null; displayAmount: string };
+        } =>
+          item.price !== null &&
+          typeof item.price.amount === "number" &&
+          typeof item.price.displayAmount === "string" &&
+          item.price.displayAmount.length > 0
+      );
+      if (priced.length === 0) {
+        return { lowestPriceDisplay: null, highestPriceDisplay: null, priceSpreadSource: null };
+      }
+      const currencies = new Set(priced.map((i) => i.price.currency ?? ""));
+      if (currencies.size > 1) {
+        return { lowestPriceDisplay: null, highestPriceDisplay: null, priceSpreadSource: null };
+      }
+      let minItem = priced[0]!;
+      let maxItem = priced[0]!;
+      for (const item of priced) {
+        if (item.price.amount < minItem.price.amount) minItem = item;
+        if (item.price.amount > maxItem.price.amount) maxItem = item;
+      }
+      return {
+        lowestPriceDisplay: minItem.price.displayAmount,
+        highestPriceDisplay: maxItem.price.displayAmount,
+        priceSpreadSource: "page_items",
+      };
+    };
+
     if (!params.refresh) {
       const cached = this.store.getCached<RawVariationsEnvelope>(queryKey);
       if (cached) {
         const vr = cached.payload.variationsResult;
         const summary = vr?.variationSummary;
         const dims = extractDimensions(summary);
+        const normalizedItems = (vr?.items ?? []).map((item) =>
+          normalizeCatalogItem(item, params.target, cached.fetchedAtMs, true)
+        );
+        const spread = computePriceSpread(summary, normalizedItems);
         return {
           site: params.target.alias,
           marketplace: params.target.marketplace,
@@ -1093,23 +1270,17 @@ export class AmazonCreatorsClient {
           pageCount: summary?.pageCount ?? 0,
           variationDimensions: dims.names,
           variationDimensionDetails: dims.details,
-          lowestPriceDisplay:
-            summary?.price?.lowestPrice?.money?.displayAmount ??
-            summary?.price?.lowestPrice?.displayAmount ??
-            null,
-          highestPriceDisplay:
-            summary?.price?.highestPrice?.money?.displayAmount ??
-            summary?.price?.highestPrice?.displayAmount ??
-            null,
+          lowestPriceDisplay: spread.lowestPriceDisplay,
+          highestPriceDisplay: spread.highestPriceDisplay,
+          priceSpreadSource: spread.priceSpreadSource,
           fromCache: true,
-          items: (vr?.items ?? []).map((item) =>
-            normalizeCatalogItem(item, params.target, cached.fetchedAtMs, true)
-          ),
+          items: normalizedItems,
         };
       }
     }
 
     let response: RawVariationsEnvelope;
+    let isNotFound = false;
     try {
       response = await this.postCatalogOperation<RawVariationsEnvelope>(
         "getVariations",
@@ -1118,6 +1289,7 @@ export class AmazonCreatorsClient {
       );
     } catch (err) {
       if (err instanceof CreatorsApiError && err.isNotFound) {
+        isNotFound = true;
         response = {
           variationsResult: {
             items: [],
@@ -1138,12 +1310,40 @@ export class AmazonCreatorsClient {
       asin: cleanAsin,
       payload: response,
       fetchedAtMs,
+      ttlMs: isNotFound ? NOT_FOUND_CACHE_TTL_MS : CACHE_TTL_MS,
     });
 
     const vr = response.variationsResult;
     const summary = vr?.variationSummary;
     const rawItems = vr?.items ?? [];
     const dims = extractDimensions(summary);
+
+    // Backfill per-item cache for child variations when condition is unfiltered ("Any")
+    if (!params.condition || params.condition === "Any") {
+      for (const rawItem of rawItems) {
+        if (!rawItem.asin) continue;
+        const itemAsin = String(rawItem.asin).toUpperCase();
+        this.store.setCached({
+          cacheKey: this.itemCacheKey(
+            params.target.marketplace,
+            params.target.partnerTag,
+            "Any",
+            itemAsin
+          ),
+          operation: "getItems",
+          marketplace: params.target.marketplace,
+          partnerTag: params.target.partnerTag,
+          asin: itemAsin,
+          payload: rawItem,
+          fetchedAtMs,
+        });
+      }
+    }
+
+    const normalizedItems = rawItems.map((item) =>
+      normalizeCatalogItem(item, params.target, fetchedAtMs, false)
+    );
+    const spread = computePriceSpread(summary, normalizedItems);
 
     return {
       site: params.target.alias,
@@ -1154,18 +1354,11 @@ export class AmazonCreatorsClient {
       pageCount: summary?.pageCount ?? (rawItems.length > 0 ? 1 : 0),
       variationDimensions: dims.names,
       variationDimensionDetails: dims.details,
-      lowestPriceDisplay:
-        summary?.price?.lowestPrice?.money?.displayAmount ??
-        summary?.price?.lowestPrice?.displayAmount ??
-        null,
-      highestPriceDisplay:
-        summary?.price?.highestPrice?.money?.displayAmount ??
-        summary?.price?.highestPrice?.displayAmount ??
-        null,
+      lowestPriceDisplay: spread.lowestPriceDisplay,
+      highestPriceDisplay: spread.highestPriceDisplay,
+      priceSpreadSource: spread.priceSpreadSource,
       fromCache: false,
-      items: rawItems.map((item) =>
-        normalizeCatalogItem(item, params.target, fetchedAtMs, false)
-      ),
+      items: normalizedItems,
     };
   }
 
@@ -1260,10 +1453,12 @@ export class AmazonCreatorsClient {
 
       apiBatchesExecuted++;
       const fetchedAtMs = Date.now();
+      const returnedIdsInChunk = new Set<string>();
 
       for (const rawNode of response.browseNodesResult?.browseNodes ?? []) {
         if (!rawNode.id) continue;
         const nodeId = String(rawNode.id);
+        returnedIdsInChunk.add(nodeId);
         this.store.setCached({
           cacheKey: this.browseNodeCacheKey(
             params.target.marketplace,
@@ -1279,12 +1474,27 @@ export class AmazonCreatorsClient {
         resolvedById.set(nodeId, normalizeBrowseNode(rawNode));
       }
 
+      const recordedErrorIds = new Set<string>();
       for (const apiErr of response.errors ?? []) {
+        const msg = apiErr.message ?? "Unknown Amazon browse node error";
+        for (const id of chunk) {
+          if (msg.includes(id)) recordedErrorIds.add(id);
+        }
         errors.push({
           code: apiErr.code ?? "BrowseNodeError",
-          message: apiErr.message ?? "Unknown Amazon browse node error",
+          message: msg,
           asin: null,
         });
+      }
+
+      for (const expectedId of chunk) {
+        if (!returnedIdsInChunk.has(expectedId) && !recordedErrorIds.has(expectedId)) {
+          errors.push({
+            code: "BrowseNodeOmittedFromResponse",
+            message: `Browse node ${expectedId} was omitted from browseNodesResult.browseNodes by Creators API.`,
+            asin: null,
+          });
+        }
       }
     }
 

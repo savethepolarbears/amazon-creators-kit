@@ -1,5 +1,6 @@
 {
   "name": "amazon-creators-kit-plugins",
+  "description": "Plugin marketplace for amazon-creators-kit: multi-site Amazon Creators API v1 CLI, stdio MCP server, and affiliate ASIN auditing workflows.",
   "owner": {
     "name": "savethepolarbears"
   },
