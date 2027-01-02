@@ -36,7 +36,7 @@ The marketplace commands below apply only to a source build with `../../.agents/
 | --- | --- |
 | Codex marketplace | Run `codex plugin marketplace add "$(cd ../.. && pwd)"` then `codex plugin add amazon-creators-kit@amazon-creators-kit-plugins`. |
 | Claude Code | Try `claude --plugin-dir "$PWD"` or run `claude plugin marketplace add "$(cd ../.. && pwd)"` then `claude plugin install amazon-creators-kit@amazon-creators-kit-plugins`. |
-| Antigravity | Check `agy plugin validate .` then use `agy plugin install "$PWD"`. The native adapter reads `mcp_config.json`. |
+| Antigravity | Check `agy plugin validate .` then use `agy plugin install "$PWD"`. The native adapter reads `mcp_config.json` (which uses the short server key `amz` so qualified tool names stay within the 64-character limit). |
 | Gemini CLI | From a configured client run `gemini extensions install "$PWD"`. Review access and check `gemini extensions list`. |
 | GitHub Copilot CLI | Mount with `copilot --plugin-dir "$PWD"`. Verify discovery with `copilot --plugin-dir "$PWD" plugin list`. |
 | Agent Plugins 1.0 | Select the folder containing `plugin.json` and `mcp.json` in a host supporting local stdio and plugin root expansion. |

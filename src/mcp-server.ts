@@ -5,17 +5,21 @@ import { runAsinAudit } from "./core/auditor.js";
 import {
   loadConfiguredSites,
   resolveAuditRootDir,
+  resolveStateDbPath,
   resolveTargetSite,
+  resolveTargetSiteConfig,
 } from "./core/config.js";
 import { AmazonCreatorsClient } from "./core/creators-client.js";
 import {
   AuditInputSchema,
+  DoctorInputSchema,
   GetBrowseNodesInputSchema,
   GetItemsInputSchema,
   GetVariationsInputSchema,
   SearchInputSchema,
 } from "./core/schemas.js";
 import { CreatorsSqliteStore } from "./core/sqlite-store.js";
+import { readPackageVersion } from "./project-root.js";
 
 const SERVER_INSTRUCTIONS =
   "Multi-site Amazon Creators API v1 server. Call amazon_list_sites first to discover configured site aliases. Preserve returned detailPageURL verbatim with rel='nofollow sponsored noopener', and display priceTimestampLabel + associatesDisclaimer alongside prices.";
@@ -27,13 +31,20 @@ function errorResult(message: string) {
   };
 }
 
+function jsonResult(payload: Record<string, unknown>) {
+  return {
+    structuredContent: payload,
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+  };
+}
+
 export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
   const client = new AmazonCreatorsClient(store);
 
   const server = new McpServer(
     {
       name: "amazon-creators-kit",
-      version: "1.1.1",
+      version: readPackageVersion(),
     },
     {
       instructions: SERVER_INSTRUCTIONS,
@@ -57,21 +68,10 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
     async () => {
       try {
         const sites = Array.from(loadConfiguredSites().values());
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  defaultSite: process.env.AMAZON_DEFAULT_SITE ?? null,
-                  sites,
-                },
-                null,
-                2
-              ),
-            },
-          ],
-        };
+        return jsonResult({
+          defaultSite: process.env.AMAZON_DEFAULT_SITE ?? null,
+          sites,
+        });
       } catch (err) {
         return errorResult(
           err instanceof Error ? err.message : "Failed to load site routing configuration"
@@ -81,11 +81,42 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
   );
 
   server.registerTool(
+    "amazon_doctor",
+    {
+      title: "Check Amazon Creators OAuth & Catalog Connectivity",
+      description:
+        "Mints a live LwA v3.x OAuth token and runs a minimal 1-item SearchItems eligibility probe for the selected site, returning OAuth/catalog status, latency, and local SQLite cache stats without exposing credentials.",
+      inputSchema: DoctorInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (input) => {
+      try {
+        const target = resolveTargetSite(input);
+        const res = await client.runDoctorCheck(target);
+        const stats = store.getCacheStats();
+        return jsonResult({
+          ...res,
+          stateDbPath: resolveStateDbPath(),
+          cacheEntries: stats.totalEntries,
+          activeTokens: stats.activeTokens,
+        });
+      } catch (err) {
+        return errorResult(err instanceof Error ? err.message : "Amazon doctor check failed");
+      }
+    }
+  );
+
+  server.registerTool(
     "amazon_search_items",
     {
       title: "Search Amazon Creators Catalog",
       description:
-        "Searches Amazon Creators API (/catalog/v1/searchItems) with automatic LwA v3.x regional auth, cross-process SQLite rate limiting, 23-hour caching, dealDetails, and Associates price disclaimer metadata.",
+        "Searches Amazon Creators API (/catalog/v1/searchItems) with automatic LwA v3.x regional auth, cross-process SQLite rate limiting, 23-hour caching, dealDetails, optional category/brand/rating/delivery filters, and Associates price disclaimer metadata.",
       inputSchema: SearchInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -101,17 +132,21 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
           target,
           keywords: input.keywords,
           searchIndex: input.searchIndex,
+          browseNodeId: input.browseNodeId,
+          brand: input.brand,
+          merchant: input.merchant,
           itemCount: input.itemCount,
           itemPage: input.itemPage,
           sortBy: input.sortBy,
           minPrice: input.minPrice,
           maxPrice: input.maxPrice,
+          minReviewsRating: input.minReviewsRating,
+          minSavingPercent: input.minSavingPercent,
+          deliveryFlags: input.deliveryFlags,
           condition: input.condition,
           refresh: input.refresh,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
+        return jsonResult({ ...result });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : "Amazon searchItems failed");
       }
@@ -141,9 +176,7 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
           condition: input.condition,
           refresh: input.refresh,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
+        return jsonResult({ ...result });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : "Amazon getItems failed");
       }
@@ -175,9 +208,7 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
           condition: input.condition,
           refresh: input.refresh,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
+        return jsonResult({ ...result });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : "Amazon getVariations failed");
       }
@@ -206,9 +237,7 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
           browseNodeIds: input.browseNodeIds,
           refresh: input.refresh,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
+        return jsonResult({ ...result });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : "Amazon getBrowseNodes failed");
       }
@@ -220,7 +249,7 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
     {
       title: "Audit ASINs or Workspace Content for Dead, OOS & Untagged Links",
       description:
-        "Audits explicit ASINs and/or scans local workspace files (jailed to AMAZON_AUDIT_ROOT or cwd; skips symlinks and files >5 MiB) for Amazon links and ASIN attributes. Flags DEAD_OR_INACCESSIBLE, OUT_OF_STOCK, WRONG_MARKETPLACE, MISSING_TAG, TAG_MISMATCH, and NON_BUY_BOX_ONLY. Omits clean HEALTHY entries by default to protect context window.",
+        "Audits explicit ASINs and/or scans local workspace files (jailed to AMAZON_AUDIT_ROOT or cwd; skips symlinks and files >5 MiB) for Amazon links, shortlinks, and ASIN attributes. Flags DEAD_OR_INACCESSIBLE, OUT_OF_STOCK, WRONG_MARKETPLACE, MISSING_TAG, TAG_MISMATCH, and NON_BUY_BOX_ONLY. Supports offline=true for zero-quota local tag/marketplace auditing. Omits clean HEALTHY entries by default to protect context window.",
       inputSchema: AuditInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -236,22 +265,24 @@ export function createAmazonMcpServer(store: CreatorsSqliteStore): McpServer {
             "Provide at least one of 'asins', 'scanPaths', or 'asinFiles' to run an audit."
           );
         }
-        const target = resolveTargetSite(input);
+        const target = input.offline
+          ? resolveTargetSiteConfig(input)
+          : resolveTargetSite(input);
         const report = await runAsinAudit({
-          client,
+          client: input.offline ? undefined : client,
           target,
           explicitAsins: input.asins,
           scanPaths: input.scanPaths,
           asinFiles: input.asinFiles,
           rootDir: resolveAuditRootDir(),
           allowPreorder: input.allowPreorder,
+          offline: input.offline,
+          failOnWarnings: input.failOnWarnings,
           includeHealthy: input.includeHealthy,
           maxOccurrencesPerAsin: input.maxOccurrencesPerAsin,
           refresh: input.refresh,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
-        };
+        return jsonResult({ ...report });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : "Amazon ASIN audit failed");
       }

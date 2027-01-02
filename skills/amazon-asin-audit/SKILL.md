@@ -5,7 +5,7 @@ description: Use when auditing ASINs or Amazon affiliate links for tag, marketpl
 
 # Audit a bounded set of Amazon links
 
-Confirm the intended site with `amazon_list_sites`. Pass its alias to `amazon_audit_asins` with `asins`, `asinFiles` or `scanPaths`. Prefer explicit ASINs for a short list. Scanning requires an authorized path within the MCP audit root (`AMAZON_AUDIT_ROOT` or server working directory). Keep local files within the requested scope. Catalog lookups can use quota.
+Confirm the intended site with `amazon_list_sites`. Pass its alias to `amazon_audit_asins` with `asins`, `asinFiles` or `scanPaths`. Prefer explicit ASINs for a short list. Use `offline: true` (or `--offline`) for zero-quota local tag, marketplace and shortlink checks without live catalog lookups. Scanning requires an authorized path within the MCP audit root (`AMAZON_AUDIT_ROOT` or server working directory). Keep local files within the requested scope. Live catalog lookups can use quota.
 
 For a CLI report run `amz audit --site demo --scan ./article.md --json` with the confirmed alias and file. Exit 2 flags findings. Inspect the report before retrying. Exit 1 indicates an error. Leave the shared cache intact.
 

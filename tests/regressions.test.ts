@@ -19,8 +19,8 @@ delete process.env.AMAZON_MARKETPLACE;
 delete process.env.AMAZON_PARTNER_TAG;
 delete process.env.AMAZON_DEFAULT_SITE;
 
-const { normalizeMarketplace, resolveTargetSite } = await import("../src/core/config.js");
-const { CreatorsSqliteStore } = await import("../src/core/sqlite-store.js");
+const { normalizeMarketplace, resolveEnvFilePath, resolveTargetSite, resolveTargetSiteConfig } = await import("../src/core/config.js");
+const { CreatorsSqliteStore, NOT_FOUND_CACHE_TTL_MS } = await import("../src/core/sqlite-store.js");
 const {
   AmazonCreatorsClient,
   DEFAULT_BROWSE_NODE_RESOURCES,
@@ -572,10 +572,300 @@ test("built CLI rejects ambiguous purges, unknown commands and NaN flags & MCP e
   const toolNames = (toolsMsg?.result?.tools ?? []).map((t) => t.name);
   assert.deepEqual(toolNames.sort(), [
     "amazon_audit_asins",
+    "amazon_doctor",
     "amazon_get_browse_nodes",
     "amazon_get_items",
     "amazon_get_variations",
     "amazon_list_sites",
     "amazon_search_items",
   ]);
+});
+
+test("env discovery finds cwd/.env when AMAZON_ENV_FILE is unset or empty, and respects explicit override", () => {
+  const cwdDir = mkdtempSync(join(tmpdir(), "amz-cwd-env-"));
+  const envFile = join(cwdDir, ".env");
+  writeFileSync(envFile, "AMAZON_DEFAULT_SITE=cwd-site\n");
+
+  const prev = process.env.AMAZON_ENV_FILE;
+  try {
+    delete process.env.AMAZON_ENV_FILE;
+    assert.equal(resolveEnvFilePath(cwdDir), envFile);
+
+    process.env.AMAZON_ENV_FILE = "";
+    assert.equal(resolveEnvFilePath(cwdDir), envFile);
+
+    process.env.AMAZON_ENV_FILE = join(cwdDir, "missing.env");
+    assert.equal(resolveEnvFilePath(cwdDir), null);
+  } finally {
+    if (prev === undefined) delete process.env.AMAZON_ENV_FILE;
+    else process.env.AMAZON_ENV_FILE = prev;
+  }
+});
+
+test("auditor unescapes HTML &amp;tag=, ignores #fragment tags, scans .astro & legacy /o/ASIN/, detects shortlinks, and supports offline mode", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "amz-html-"));
+  writeFileSync(
+    join(dir, "post.html"),
+    [
+      `<a href="https://www.amazon.com/dp/B0HTMLAMP1?linkCode=ogi&amp;tag=example-20">OK amp</a>`,
+      `<a href="https://www.amazon.com/dp/B0FRAGTAG1#tag=example-20">Fragment tag</a>`,
+      `<a href="https://smile.amazon.com/dp/B0SMILE001?tag=example-20">Deprecated smile</a>`,
+      `<a href="https://www.amazon.com/o/ASIN/B0OASIN001?tag=example-20">Legacy path</a>`,
+      `<a href="https://amzn.to/3xyzABC">Shortlink</a>`,
+    ].join("\n")
+  );
+  writeFileSync(
+    join(dir, "card.astro"),
+    `<a href="https://www.amazon.com/dp/B0ASTRO001?tag=example-20">Astro</a>`
+  );
+
+  const stats = extractAsinsFromPathsWithStats([dir], { rootDir: dir });
+  assert.equal(stats.occurrences.get("B0HTMLAMP1")?.[0]?.urlPartnerTag, "example-20");
+  assert.equal(stats.occurrences.get("B0FRAGTAG1")?.[0]?.urlPartnerTag, null);
+  assert.equal(stats.occurrences.get("B0SMILE001")?.[0]?.urlMarketplace, "smile.amazon.com");
+  assert.equal(stats.occurrences.get("B0OASIN001")?.[0]?.urlPartnerTag, "example-20");
+  assert.equal(stats.occurrences.get("B0ASTRO001")?.[0]?.urlPartnerTag, "example-20");
+  assert.equal(stats.shortLinkCount, 1);
+  assert.equal(stats.shortLinks[0]?.url, "https://amzn.to/3xyzABC");
+
+  // Offline audit runs without credentials or AmazonCreatorsClient
+  const targetCfg = resolveTargetSiteConfig({ marketplace: "amazon.com", partnerTag: "example-20" });
+  const report = await runAsinAudit({
+    target: targetCfg,
+    scanPaths: [dir],
+    rootDir: dir,
+    offline: true,
+    failOnWarnings: true,
+    includeHealthy: false,
+  });
+  assert.equal(report.offline, true);
+  assert.equal(report.apiBatchesExecuted, 0);
+  assert.equal(report.uncheckedCount, 5);
+  assert.equal(report.unverifiedShortLinkCount, 1);
+  assert.equal(report.hasIssues, true); // failOnWarnings=true flags MISSING_TAG + WRONG_MARKETPLACE
+  const htmlEntry = report.entries.find((e) => e.asin === "B0HTMLAMP1");
+  assert.equal(htmlEntry, undefined); // clean (no warnings) omitted when includeHealthy=false
+  const fragEntry = report.entries.find((e) => e.asin === "B0FRAGTAG1");
+  assert.ok(fragEntry?.warnings.some((w) => w.code === "MISSING_TAG"));
+  const smileEntry = report.entries.find((e) => e.asin === "B0SMILE001");
+  assert.ok(smileEntry?.warnings.some((w) => w.code === "WRONG_MARKETPLACE"));
+});
+
+test("offersV2 surfaces violatesMAP & PRIME_EXCLUSIVE standardPrice, getVariations computes page price spread fallback & backfills cache", async () => {
+  const store = new CreatorsSqliteStore(":memory:");
+  const { fetchFn, seenBodies } = makeMockFetch((url) => {
+    if (url.endsWith("/getVariations")) {
+      return {
+        variationsResult: {
+          items: [
+            {
+              asin: "B0CHILD001",
+              detailPageURL: "https://www.amazon.com/dp/B0CHILD001?tag=example-20",
+              itemInfo: { title: { displayValue: "Child 1" } },
+              offersV2: {
+                listings: [
+                  {
+                    isBuyBoxWinner: true,
+                    violatesMAP: true,
+                    condition: { value: "New" },
+                    availability: { type: "IN_STOCK" },
+                    dealDetails: { accessType: "PRIME_EXCLUSIVE" },
+                    price: {
+                      money: { amount: 24.34, currency: "USD", displayAmount: "$24.34" },
+                      savingBasis: {
+                        money: { amount: 28.99, currency: "USD", displayAmount: "$28.99" },
+                        savingBasisType: "LIST_PRICE",
+                        savingBasisTypeLabel: "List Price:",
+                      },
+                    },
+                  },
+                  {
+                    isBuyBoxWinner: false,
+                    condition: { value: "New" },
+                    availability: { type: "IN_STOCK" },
+                    price: { money: { amount: 28.99, currency: "USD", displayAmount: "$28.99" } },
+                  },
+                ],
+              },
+            },
+            {
+              asin: "B0CHILD002",
+              detailPageURL: "https://www.amazon.com/dp/B0CHILD002?tag=example-20",
+              itemInfo: { title: { displayValue: "Child 2" } },
+              offersV2: {
+                listings: [
+                  {
+                    isBuyBoxWinner: true,
+                    condition: { value: "New" },
+                    availability: { type: "IN_STOCK" },
+                    price: { money: { amount: 34.99, currency: "USD", displayAmount: "$34.99" } },
+                  },
+                ],
+              },
+            },
+          ],
+          variationSummary: {
+            pageCount: 1,
+            variationCount: 2,
+            variationDimensions: [{ name: "size_name", displayName: "Size", values: ["S", "L"] }],
+          },
+        },
+      };
+    }
+    return {
+      searchResult: { totalResultCount: 0, items: [] },
+    };
+  });
+
+  const client = new AmazonCreatorsClient(store, fetchFn, { retryDelayMultiplier: 0 });
+  const target = resolveTargetSite({ marketplace: "www.amazon.com", partnerTag: "example-20" });
+
+  const varRes = await client.getVariations({ target, asin: "B0PARENT01" });
+  assert.equal(varRes.priceSpreadSource, "page_items");
+  assert.equal(varRes.lowestPriceDisplay, "$24.34");
+  assert.equal(varRes.highestPriceDisplay, "$34.99");
+  assert.equal(varRes.items[0]?.violatesMAP, true);
+  assert.equal(varRes.items[0]?.price?.savingBasisTypeLabel, "List Price:");
+  assert.equal(varRes.items[0]?.standardPrice?.displayAmount, "$28.99");
+
+  // Child variation was backfilled into per-item cache
+  const cachedChild = await client.getItems({ target, asins: ["B0CHILD001"] });
+  assert.equal(cachedChild.cacheHits, 1);
+  assert.equal(cachedChild.apiBatchesExecuted, 0);
+
+  // Extended search filters forwarded to payload
+  await client.searchItems({
+    target,
+    keywords: "cubes",
+    browseNodeId: "283155",
+    brand: "Bagail",
+    merchant: "Amazon",
+    minReviewsRating: 4,
+    minSavingPercent: 15,
+    deliveryFlags: ["Prime", "FreeShipping"],
+  });
+  const searchBody = seenBodies.at(-1)?.body;
+  assert.equal(searchBody?.browseNodeId, "283155");
+  assert.equal(searchBody?.brand, "Bagail");
+  assert.equal(searchBody?.merchant, "Amazon");
+  assert.equal(searchBody?.minReviewsRating, 4);
+  assert.equal(searchBody?.minSavingPercent, 15);
+  assert.deepEqual(searchBody?.deliveryFlags, ["Prime", "FreeShipping"]);
+  store.close();
+});
+
+test("OAuth retries transient 503, deduplicates concurrent fetches, avoids redundant mint after 401+503, and uses short 404 cache TTL", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "amz-oauth-")), "state.sqlite");
+  const store = new CreatorsSqliteStore(dbPath);
+  let oauthCalls = 0;
+  let catalogCalls = 0;
+
+  const fetchFn = (async (input: unknown) => {
+    const url = String(input);
+    if (url.includes("/auth/o2/token")) {
+      oauthCalls++;
+      if (oauthCalls === 1) {
+        return new Response("Temporary outage", { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ access_token: `tok-${oauthCalls}`, expires_in: 3600 }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    catalogCalls++;
+    if (url.endsWith("/searchItems")) {
+      return new Response(JSON.stringify({ type: "ResourceNotFoundException", message: "No matches" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (catalogCalls === 1) return new Response("Unauthorized", { status: 401 });
+    if (catalogCalls === 2) return new Response("Service Unavailable", { status: 503 });
+    return new Response(JSON.stringify({ itemsResult: { items: [rawItem("B09B2SBHQK")] } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const client = new AmazonCreatorsClient(store, fetchFn, { retryDelayMultiplier: 0 });
+  const target = resolveTargetSite({ marketplace: "www.amazon.com", partnerTag: "example-20" });
+
+  // Concurrent getAccessToken calls share 1 in-flight retry sequence (503 -> 200 => 2 HTTP calls total)
+  const [t1, t2] = await Promise.all([client.getAccessToken(target), client.getAccessToken(target)]);
+  assert.equal(t1, t2);
+  assert.equal(oauthCalls, 2);
+
+  // 401 -> refreshes token once (oauthCalls=3) -> 503 -> retries WITHOUT re-minting token (oauthCalls stays 3) -> 200
+  const itemRes = await client.getItems({ target, asins: ["B09B2SBHQK"] });
+  assert.equal(itemRes.returnedCount, 1);
+  assert.equal(oauthCalls, 3);
+
+  // 404 searchItems is cached with short NOT_FOUND_CACHE_TTL_MS (15m, not 23h)
+  const emptySearch = await client.searchItems({ target, keywords: "nothing-here" });
+  assert.equal(emptySearch.totalResultCount, 0);
+  store.close();
+
+  const inspectDb = new DatabaseSync(dbPath);
+  const row = inspectDb
+    .prepare("SELECT fetched_at_ms, expires_at_ms FROM api_cache WHERE operation = 'searchItems' LIMIT 1")
+    .get() as { fetched_at_ms: number; expires_at_ms: number };
+  inspectDb.close();
+  assert.equal(row.expires_at_ms - row.fetched_at_ms, NOT_FOUND_CACHE_TTL_MS);
+});
+
+test("CLI rejects misplaced subcommand flags, supports cache:stats & offline audit without credentials, and scripts/client-config.mjs works from repo", () => {
+  const repoRoot = resolve(import.meta.dirname, "..");
+  execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "pipe" });
+
+  const workDir = mkdtempSync(join(tmpdir(), "amz-cli-extra-"));
+  const dbPath = join(workDir, "state.sqlite");
+  const env = {
+    PATH: process.env.PATH,
+    AMAZON_ENV_FILE: join(workDir, "none.env"),
+    AMAZON_STATE_DB_PATH: dbPath,
+    AMAZON_SITES_JSON: JSON.stringify({ demo: { marketplace: "amazon.com", partnerTag: "demo-20" } }),
+  };
+
+  // Misplaced flag on items fails before creating SQLite DB
+  const badFlag = spawnSync(
+    process.execPath,
+    ["dist/cli.js", "items", "B09B2SBHQK", "--count", "5", "--json"],
+    { cwd: repoRoot, encoding: "utf8", env }
+  );
+  assert.equal(badFlag.status, 1);
+  assert.match(JSON.parse(badFlag.stderr).error, /Unsupported option\(s\) for 'items'/);
+  assert.equal(existsSync(dbPath), false);
+
+  // cache:stats works cleanly when DB does not exist yet
+  const stats = spawnSync(process.execPath, ["dist/cli.js", "cache:stats", "--json"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(stats.status, 0);
+  const statsJson = JSON.parse(stats.stdout);
+  assert.equal(statsJson.exists, false);
+  assert.equal(statsJson.totalEntries, 0);
+  assert.equal(existsSync(dbPath), false);
+
+  // Offline audit with --fail-on-warnings exits 2 without any LwA credentials
+  const md = join(workDir, "post.md");
+  writeFileSync(md, "Untagged: https://www.amazon.com/dp/B09B2SBHQK");
+  const offlineAudit = spawnSync(
+    process.execPath,
+    ["dist/cli.js", "audit", "--scan", md, "--site", "demo", "--offline", "--fail-on-warnings", "--json"],
+    { cwd: repoRoot, encoding: "utf8", env }
+  );
+  assert.equal(offlineAudit.status, 2);
+  const auditJson = JSON.parse(offlineAudit.stdout);
+  assert.equal(auditJson.offline, true);
+  assert.equal(auditJson.warningCount, 1);
+
+  // scripts/client-config.mjs works directly from repo checkout
+  const cfg = spawnSync(process.execPath, ["scripts/client-config.mjs", "stdio"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  assert.ok(JSON.parse(cfg.stdout).mcpServers["amazon-creators-kit"].args[0].endsWith("dist/mcp.js"));
 });

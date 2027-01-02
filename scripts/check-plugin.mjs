@@ -61,6 +61,10 @@ async function verify() {
   check("portable manifest and client adapters");
   assert.equal(command, "node");
   assert.equal(json("package.json").version, version);
+  assert.ok(existsSync(join(dir, "assets/icon.png")));
+  assert.equal(json(".claude-plugin/plugin.json").icon, "assets/icon.png");
+  assert.equal(json(".antigravity-plugin/plugin.json").logo, "assets/icon.png");
+  assert.ok(Array.isArray(json(".claude-plugin/plugin.json").network?.hosts));
   for (const file of [".codex-plugin/plugin.json", ".claude-plugin/plugin.json",
     ".antigravity-plugin/plugin.json", "gemini-extension.json"]) {
     assert.equal(json(file).name, name);
@@ -121,8 +125,8 @@ async function verify() {
     assert.equal(init.serverInfo.version, version);
     child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     const { tools } = await rpc("tools/list", {});
-    assert.equal(tools.length, 6);
-    assert.equal(tools.filter(t => t.annotations?.readOnlyHint === true).length, 6);
+    assert.equal(tools.length, 7);
+    assert.equal(tools.filter(t => t.annotations?.readOnlyHint === true).length, 7);
     for (const tool of tools) assert.ok(("mcp_" + name + "_" + agy + "_" + tool.name).length <= 64, tool.name);
     receipt.tools = tools.map(t => t.name).sort();
     for (const skill of skillNames) {

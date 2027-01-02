@@ -29,19 +29,37 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm run plugin:check
       - run: npm audit --audit-level=high
 
-      - name: Verify package.json and server.json versions align
+      - name: Verify package, registry, and plugin manifest versions align
         run: |
           node -e '
             const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const srv = JSON.parse(fs.readFileSync("server.json", "utf8"));
+            const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+            const pkg = readJson("package.json");
+            const srv = readJson("server.json");
             if (pkg.version !== srv.version || pkg.version !== srv.packages[0].version) {
               throw new Error(`Version mismatch: package.json=${pkg.version}, server.json=${srv.version}`);
             }
             if (pkg.mcpName !== srv.name) {
               throw new Error(`mcpName mismatch: package.json=${pkg.mcpName}, server.json=${srv.name}`);
+            }
+            for (const file of [
+              "plugin.json",
+              ".claude-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+              ".antigravity-plugin/plugin.json",
+              "gemini-extension.json",
+            ]) {
+              const manifest = readJson(file);
+              if (manifest.version !== pkg.version) {
+                throw new Error(`Version mismatch in ${file}: ${manifest.version} !== ${pkg.version}`);
+              }
+            }
+            const mkt = readJson(".claude-plugin/marketplace.json");
+            if (mkt.plugins?.[0]?.version !== pkg.version) {
+              throw new Error(`Version mismatch in .claude-plugin/marketplace.json: ${mkt.plugins?.[0]?.version} !== ${pkg.version}`);
             }
             console.log(`Verified aligned manifest version ${pkg.version} (${pkg.mcpName})`);
           '

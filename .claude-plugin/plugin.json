@@ -14,5 +14,14 @@
   ],
   "author": {
     "name": "savethepolarbears"
+  },
+  "icon": "assets/icon.png",
+  "network": {
+    "hosts": [
+      "api.amazon.com",
+      "api.amazon.co.uk",
+      "api.amazon.co.jp",
+      "creatorsapi.amazon"
+    ]
   }
 }
